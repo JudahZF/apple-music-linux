@@ -1401,7 +1401,7 @@ impl Controller {
         t.position_ms = t.position_ms.max(timing.position_ms.unwrap_or(0));
         t.account_played(Instant::now());
         match classify_end(t.position_ms, t.duration_ms, kind, t.end_retries, source_eof) {
-            EndAction::Retry { .. } if !source_eof && t.end_retries > 0 && t.mode.is_lossless()
+            EndAction::Retry { .. } if !source_eof && t.mode.is_lossless()
                 && !t.fell_back && t.session.as_ref().is_some_and(|session| session.codec == Codec::Alac) =>
             {
                 let at = t.position_ms;
@@ -1410,7 +1410,7 @@ impl Controller {
                 t.end_retries = 0;
                 t.load = None;
                 t.last_tick = None;
-                info!(at, "player: lossless stream ended early again, resuming the same track in AAC");
+                info!(at, "player: lossless stream ended early, resuming the same track in AAC");
                 self.stop_deck(deck).await;
                 self.reopen(at).await;
             }

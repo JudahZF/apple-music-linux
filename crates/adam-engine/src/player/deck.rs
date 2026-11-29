@@ -29,6 +29,8 @@ use crate::state::Engine;
 const EARLY_CAP: usize = 64;
 /// A music-video load waits this long for both init segments (the frame size comes from them).
 const MV_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Give the small AAC file time to commit before falling back to a segment-level seek.
+const AAC_SEEK_CACHE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// What the current load reads from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +263,22 @@ impl Deck for VlcDeck {
         let video_dir = engine.video_dir.clone().filter(|_| music_video && req.video);
         // libvlc blocks on a seek in a growing file: a mid-track start of an uncached track
         // streams from the target instead. A music video's audio alone streams from a spool too.
-        let cached = if music_video || (req.start_ms > 0 && !committed && sess.capabilities.seekable) {
+        let cached = if music_video {
+            None
+        } else if req.start_ms > 0 && !committed && q == "aac" {
+            // AAC's fragment boundary can be several seconds behind the target. A complete file
+            // lets libvlc seek before playback without restarting at that fragment.
+            let download = open_source(&engine, &id, &sess.asset_id, q).await.map_err(failed)?;
+            if matches!(download, Some(CacheSource::File { .. })) {
+                download
+            } else {
+                if let Some(entry) = engine.disk_cache.as_ref().and_then(|c| c.get_streaming(&sess.asset_id, q)) {
+                    let _ = tokio::time::timeout(AAC_SEEK_CACHE_TIMEOUT, entry.wait_until_committed()).await;
+                }
+                open_source(&engine, &id, &sess.asset_id, q).await.map_err(failed)?
+                    .filter(|src| matches!(src, CacheSource::File { .. }))
+            }
+        } else if req.start_ms > 0 && !committed && sess.capabilities.seekable {
             None
         } else {
             open_source(&engine, &id, &sess.asset_id, q).await.map_err(failed)?
@@ -291,16 +308,17 @@ impl Deck for VlcDeck {
             }
             (Some(src), None) => {
                 let feed = if matches!(src, CacheSource::File { .. }) { Feed::File } else { Feed::Download };
-                let start_ms = i64::try_from(req.start_ms).unwrap_or(i64::MAX);
+                let start_ms = req.start_ms;
                 let load = blocking(&self.vlc, move |d| {
-                    let load = d.open_source(src, start)?;
-                    // Applied once libvlc plays; only a complete file gets here with a start.
-                    if start_ms > 0 {
-                        d.set_time(start_ms);
+                    if q == "aac" && matches!(src, CacheSource::File { .. }) {
+                        return d.open_source_at(src, start, start_ms);
                     }
-                    Ok::<_, adam_vlc::Error>(load)
-                })
-                .await;
+                    let load = d.open_source(src, start)?;
+                    if start_ms > 0 {
+                        d.set_time(i64::try_from(start_ms).unwrap_or(i64::MAX));
+                    }
+                    Ok(load)
+                }).await;
                 (feed, load)
             }
             (None, None) => {

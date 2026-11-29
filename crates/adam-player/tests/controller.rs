@@ -647,17 +647,15 @@ async fn an_end_short_of_the_length_without_eof_reloads_at_the_position_twice_th
 }
 
 #[tokio::test(start_paused = true)]
-async fn repeated_truncated_lossless_playback_falls_back_without_advancing_the_queue() {
+async fn truncated_lossless_playback_resumes_without_reloading_the_broken_source() {
     let h = harness().await;
     h.send(Command::Capabilities(Capabilities { lossless_ready: true, signed_in: true })).await;
     h.send(play_now(songs(&["1", "2"]), 0)).await;
     let first = h.until_playing("1").await;
-    for _ in 0..2 {
-        h.decks[0].set_position(100_000);
-        h.decks[0].end(DeckEvent::Ended { source_eof: false });
-        wait(0.6).await;
-        h.until_playing("1").await;
-    }
+    h.decks[0].set_position(100_000);
+    h.decks[0].end(DeckEvent::Ended { source_eof: false });
+    wait(0.6).await;
+    h.until_playing("1").await;
     let state = h.state();
     let current_opens: Vec<_> = h.opener.opens().into_iter()
         .filter(|open| open.starts_with("open 1 ")).collect();

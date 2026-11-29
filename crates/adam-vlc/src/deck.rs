@@ -275,7 +275,12 @@ impl Deck {
 
     /// [`Deck::load_source`] with a choice of [`Start`]; returns the load's identity in events.
     pub fn open_source(&self, src: impl Source, start: Start) -> Result<LoadId, Error> {
-        self.open(src, start, None)
+        self.open_source_at(src, start, 0)
+    }
+
+    /// Opens a seekable source at `at_ms` before playing its first sample.
+    pub fn open_source_at(&self, src: impl Source, start: Start, at_ms: u64) -> Result<LoadId, Error> {
+        self.open(src, start, at_ms, None)
     }
 
     /// [`Deck::open_source`] for a media with video: its audio plays as any other, and its frames
@@ -287,7 +292,7 @@ impl Deck {
     /// shows no frame and plays no sample before it. For a fragmented MP4 that is only quick with
     /// an index (`sidx`); without one libvlc reads the whole file first.
     pub fn open_video(&self, src: impl Source, start: Start, at_ms: u64, output: VideoOutput) -> Result<LoadId, Error> {
-        self.open(src, start, Some((output, at_ms)))
+        self.open(src, start, at_ms, Some(output))
     }
 
     /// The frame ring the current load writes, once its first frame was shown.
@@ -295,7 +300,7 @@ impl Deck {
         self.lock().vlc.as_ref()?.video.as_ref()?.ring()
     }
 
-    fn open(&self, src: impl Source, start: Start, video: Option<(VideoOutput, u64)>) -> Result<LoadId, Error> {
+    fn open(&self, src: impl Source, start: Start, at_ms: u64, video: Option<VideoOutput>) -> Result<LoadId, Error> {
         let abort = src.abort_handle();
         let mut inner = self.lock();
         let Some(vlc) = inner.vlc.as_ref() else {
@@ -314,22 +319,22 @@ impl Deck {
         // SAFETY: player and media are live; the player keeps its own reference to the media.
         unsafe {
             set_start(api, vlc_media, start);
-            if let Some((_, at_ms)) = &video {
+            if video.is_some() {
                 // libvlc would draw the media's name over the first seconds of the frames; and
                 // its hardware decoders (VA-API, VDPAU) are tried and dropped one by one, as the
                 // frames go back to memory anyway.
                 (api.libvlc_media_add_option)(vlc_media, c":no-video-title-show".as_ptr());
                 (api.libvlc_media_add_option)(vlc_media, c":avcodec-hw=none".as_ptr());
-                if *at_ms > 0 {
-                    let at = CString::new(format!(":start-time={}.{:03}", at_ms / 1000, at_ms % 1000)).expect("no NUL");
-                    (api.libvlc_media_add_option)(vlc_media, at.as_ptr());
-                }
+            }
+            if at_ms > 0 {
+                let at = CString::new(format!(":start-time={}.{:03}", at_ms / 1000, at_ms % 1000)).expect("no NUL");
+                (api.libvlc_media_add_option)(vlc_media, at.as_ptr());
             }
             (api.libvlc_media_player_set_media)(mp.as_ptr(), vlc_media);
             (api.libvlc_media_release)(vlc_media);
         }
         inner.cur = Some(Attached { media, abort });
-        inner.play(video.map(|(output, _)| output))
+        inner.play(video)
     }
 
     /// The live mixer state rather than the last requested volume. Together with not re-applying
