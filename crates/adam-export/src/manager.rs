@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use adam_ampapi::lyrics::{LyricsFormat, LyricsRequest, ttml_to_lrc, ttml_to_srt, ttml_to_vtt};
+use adam_ampapi::lyrics::{LyricsFormat, LyricsRequest, ttml_to_plain, ttml_to_srt};
 use adam_core::media::OpenRequest;
 use adam_core::pipeline::{Sink, StreamContext, StreamKind};
 use adam_core::pq::Queue;
@@ -35,7 +35,7 @@ use crate::tagger::{self, DEFAULT_ARTWORK_SIZE, TrackMeta};
 use crate::template::{self, TemplateVars};
 use crate::throttle::BwController;
 use crate::tool::{self, ToolError, ToolTrustError};
-use crate::{EventSink, MoreRoots};
+use crate::{EventSink, MoreRoots, motion_artwork};
 
 /// How long [`Manager::stop`] waits for running exports. Cancelled jobs stop their tools
 /// (SIGTERM, then a kill after the tool grace period), so this stays under the shell's kill
@@ -362,6 +362,7 @@ struct Resolved {
     upc: String,
     has_lyrics: bool,
     lyrics_song_id: String,
+    album_id: String,
     mastered: bool,
 }
 
@@ -693,6 +694,7 @@ impl Inner {
             has_lyrics: ra.has_lyrics,
             lyrics: String::new(),
             lyrics_song_id: ra.lyrics_song_id,
+            album_id: ra.album_id,
         };
 
         // {tag}: the content-rating marker, then the Apple Digital Master marker.
@@ -845,6 +847,7 @@ impl Inner {
             ..Resolved::default()
         };
         if let Some(album) = song.relationships.albums.data.first() {
+            ra.album_id.clone_from(&album.id);
             let al = &album.attributes;
             ra.track_total = al.track_count;
             ra.copyright.clone_from(&al.copyright);
@@ -1199,11 +1202,24 @@ impl Inner {
                     song_id: &req.asset_id,
                     kind: &opts.lrc_type,
                     language: lang,
-                    format: opts.lrc_format,
+                    format: LyricsFormat::Ttml,
                     token: &req.token,
                     media_user_token: &req.mut_token,
                 };
-                self.catalog.lyrics(cancel, &lr).await.unwrap_or_default()
+                let ttml = self.catalog.lyrics(cancel, &lr).await.unwrap_or_default();
+                if ttml.is_empty() {
+                    String::new()
+                } else {
+                    let formatted = opts.lrc_format.render(&ttml).unwrap_or_default();
+                    if embed {
+                        if opts.timed_lyrics && !formatted.is_empty() {
+                            meta.lyrics.clone_from(&formatted);
+                        } else {
+                            meta.lyrics = ttml_to_plain(&ttml).unwrap_or_default();
+                        }
+                    }
+                    formatted
+                }
             };
         }
 
@@ -1216,9 +1232,6 @@ impl Inner {
             } else {
                 None
             };
-            if embed {
-                meta.lyrics.clone_from(&lyrics);
-            }
             let (path, meta) = (tmp.clone(), meta.clone());
             let tagged = tokio::task::spawn_blocking(move || {
                 tagger::tag_file(&path, &meta, artwork, &meta.lyrics)
@@ -1267,9 +1280,51 @@ impl Inner {
                 warn!(asset = %req.asset_id, "export: lyrics sidecar: {e}");
             }
         }
+        if opts.motion_artwork && output_written && !meta.album_id.is_empty() {
+            self.save_motion_artwork(item, sf, &meta.album_id, Path::new(&output)).await;
+        }
         self.set_output(id, &output);
         self.advance(id, Phase::Done, 100);
         Ok(())
+    }
+
+    async fn save_motion_artwork(&self, item: &WorkItem, sf: &str, album_id: &str, output: &Path) {
+        let (req, cancel) = (&item.req, &item.cancel);
+        let policy = if req.options.overwrite_policy == fs::OverwritePolicy::Overwrite {
+            fs::OverwritePolicy::Overwrite
+        } else {
+            fs::OverwritePolicy::Skip
+        };
+        let sidecar = output.with_extension("motion.mp4");
+        let final_path = sidecar.to_string_lossy().into_owned();
+        if cancel.is_cancelled() || fs::skip_existing(&final_path, policy) {
+            return;
+        }
+        let Ok(Some(url)) = self.catalog.album_motion_artwork(cancel, sf, album_id, &req.token).await else {
+            return;
+        };
+        let Some(cover) = motion_artwork::cover(cancel, &url).await else {
+            warn!(asset = %req.asset_id, "export: motion cover unavailable");
+            return;
+        };
+        let Some(dir) = output.parent() else { return };
+        let source = dir.join(format!(".{}.am-motion.input", item.id));
+        let temp = dir.join(format!(".{}.am-motion.mp4", item.id));
+        let result = async {
+            tokio::fs::write(&source, cover).await?;
+            ffmpeg::motion_cover(cancel, &req.options.ffmpeg_path, &source, &temp)
+                .await.map_err(io::Error::other)?;
+            if !cancel.is_cancelled() {
+                let temp = temp.clone();
+                blocking(move || fs::move_no_clobber(&temp, &final_path, policy, MAX_RENAME_ATTEMPTS)).await?;
+            }
+            Ok::<(), io::Error>(())
+        }.await;
+        let _ = tokio::fs::remove_file(source).await;
+        let _ = tokio::fs::remove_file(temp).await;
+        if let Err(error) = result {
+            warn!(asset = %req.asset_id, "export: motion cover could not be saved: {error}");
+        }
     }
 
     /// Fetches a music video's TTML lyrics, embeds them as subtitles if requested and possible, and
@@ -1302,11 +1357,10 @@ impl Inner {
                 let _ = tokio::fs::remove_file(&srt_path).await;
             }
         }
-        match opts.lrc_format {
-            LyricsFormat::Ttml => ttml,
-            LyricsFormat::Srt => srt,
-            LyricsFormat::Vtt => ttml_to_vtt(&ttml).unwrap_or_default(),
-            LyricsFormat::Lrc => ttml_to_lrc(&ttml).unwrap_or_default(),
+        if opts.lrc_format == LyricsFormat::Srt {
+            srt
+        } else {
+            opts.lrc_format.render(&ttml).unwrap_or_default()
         }
     }
 

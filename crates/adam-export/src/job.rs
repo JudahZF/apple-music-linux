@@ -121,6 +121,10 @@ pub struct ExportOptions {
     /// Fetch lyrics and embed them.
     #[serde(alias = "EmbedLyrics")]
     pub embed_lyrics: bool,
+    /// Include timing in embedded audio lyrics. Older clients included it.
+    pub timed_lyrics: bool,
+    /// Save the album motion cover as a separate MP4.
+    pub motion_artwork: bool,
     /// When absent, video downloads follow the old embedLyrics switch.
     pub video_subtitles: Option<bool>,
     /// Older clients used album metadata. Native clients send their playlist preference.
@@ -169,6 +173,8 @@ impl Default for ExportOptions {
             embed_artwork: false,
             artwork_size: 0,
             embed_lyrics: false,
+            timed_lyrics: true,
+            motion_artwork: false,
             video_subtitles: None,
             use_song_info_for_playlist: None,
             lrc_format: LyricsFormat::Lrc,

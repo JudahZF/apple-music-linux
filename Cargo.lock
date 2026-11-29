@@ -335,6 +335,7 @@ dependencies = [
  "adam-ampapi",
  "adam-core",
  "adam-diskcache",
+ "adam-hls",
  "adam-playback",
  "async-trait",
  "dirs 6.0.0",

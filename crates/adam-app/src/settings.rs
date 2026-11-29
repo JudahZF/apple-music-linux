@@ -123,7 +123,7 @@ pub struct Downloads {
     pub save_lrc_sidecar: bool,
     pub lyrics_format: LyricsFormat,
     pub lyrics_kind: LyricsKind,
-    /// `dl-timed-lyrics` (SYLT).
+    /// Embed timestamps in track lyrics, independently of the lyrics sidecar.
     pub timed_lyrics: bool,
     /// `explicit-enabled` / `explicit-marker`.
     pub explicit_marker: Marker,

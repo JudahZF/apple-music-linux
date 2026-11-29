@@ -131,6 +131,24 @@ impl Client {
         Ok(resp)
     }
 
+    /// Fetches only an album’s editorial motion cover, preferring the square version.
+    pub async fn album_motion_artwork(
+        &self, cancel: &CancellationToken, storefront: &str, id: &str, token: &str,
+    ) -> Result<Option<String>, Error> {
+        let request = self.api_get(
+            format!("{}/v1/catalog/{storefront}/albums/{id}", self.amp_base), token,
+        ).query(&[("extend", "editorialVideo")]);
+        let response: AlbumResp = self.get_json(cancel, request).await?;
+        let Some(album) = response.data.first() else {
+            return Ok(None);
+        };
+        let motion = &album.attributes.editorial_video;
+        Ok([
+            &motion.motion_detail_square, &motion.motion_square,
+            &motion.motion_detail_tall, &motion.motion_tall,
+        ].into_iter().map(|asset| &asset.video).find(|url| !url.is_empty()).cloned())
+    }
+
     /// Fetches an album's metadata and first page of tracks. `token` is used as is.
     pub async fn album(
         &self,
@@ -160,6 +178,26 @@ mod tests {
     use super::*;
     use wiremock::matchers::{path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn reads_the_square_motion_cover_without_requesting_tracks() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/catalog/us/albums/42"))
+            .and(query_param("extend", "editorialVideo"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"data":[{"attributes":{"editorialVideo":{
+                    "motionDetailTall":{"video":"https://mvod.itunes.apple.com/tall.m3u8"},
+                    "motionDetailSquare":{"video":"https://mvod.itunes.apple.com/square.m3u8"}
+                }}}]}"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = Client::with_base_urls(reqwest::Client::new(), server.uri(), server.uri());
+        let cover = client.album_motion_artwork(&CancellationToken::new(), "us", "42", "token")
+            .await.unwrap();
+        assert_eq!(cover.as_deref(), Some("https://mvod.itunes.apple.com/square.m3u8"));
+    }
 
     #[tokio::test]
     async fn catalog_album_appends_track_pages() {

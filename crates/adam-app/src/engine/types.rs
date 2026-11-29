@@ -328,6 +328,8 @@ pub struct ExportOptions {
     pub embed_artwork: bool,
     pub artwork_size: u32,
     pub embed_lyrics: bool,
+    pub timed_lyrics: bool,
+    pub motion_artwork: bool,
     pub video_subtitles: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_song_info_for_playlist: Option<bool>,
@@ -366,6 +368,8 @@ impl ExportRequest {
                 embed_artwork: d.embed_artwork,
                 artwork_size: d.artwork_size.pixels(),
                 embed_lyrics: d.embed_lyrics,
+                timed_lyrics: d.timed_lyrics,
+                motion_artwork: d.motion_artwork,
                 video_subtitles: d.video_subtitles,
                 use_song_info_for_playlist: None,
                 lrc_format: d.lyrics_format.as_str(),

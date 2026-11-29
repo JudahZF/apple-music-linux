@@ -9,7 +9,7 @@ use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-pub use ttml::{ttml_to_lrc, ttml_to_srt, ttml_to_vtt};
+pub use ttml::{ttml_to_lrc, ttml_to_plain, ttml_to_srt, ttml_to_vtt};
 
 use crate::{Client, Error};
 
@@ -55,6 +55,17 @@ pub enum LyricsFormat {
     /// LRC; enhanced (syllable) LRC for word-timed lyrics.
     #[default]
     Lrc,
+}
+
+impl LyricsFormat {
+    pub fn render(self, ttml: &str) -> Result<String, TtmlError> {
+        match self {
+            Self::Ttml => Ok(ttml.to_owned()),
+            Self::Vtt => ttml_to_vtt(ttml),
+            Self::Srt => ttml_to_srt(ttml),
+            Self::Lrc => ttml_to_lrc(ttml),
+        }
+    }
 }
 
 impl From<&str> for LyricsFormat {
@@ -115,13 +126,23 @@ impl Client {
         if req.media_user_token.len() < 50 {
             return Err(Error::MissingUserToken);
         }
-        let ttml = self.lyrics_ttml(cancel, req).await?;
-        Ok(match req.format {
-            LyricsFormat::Ttml => ttml,
-            LyricsFormat::Vtt => ttml_to_vtt(&ttml)?,
-            LyricsFormat::Srt => ttml_to_srt(&ttml)?,
-            LyricsFormat::Lrc => ttml_to_lrc(&ttml)?,
-        })
+        let first = self.lyrics_ttml(cancel, req).await;
+        let missing = match &first {
+            Ok(ttml) => ttml.trim().is_empty(),
+            Err(Error::LyricsUnavailable(status)) => {
+                status.is_success() || *status == reqwest::StatusCode::NOT_FOUND
+            }
+            Err(_) => false,
+        };
+        let ttml = if req.kind == "syllable-lyrics" && missing && !cancel.is_cancelled() {
+            self.lyrics_ttml(cancel, &LyricsRequest { kind: "lyrics", ..*req }).await?
+        } else {
+            first?
+        };
+        if ttml.is_empty() || req.format == LyricsFormat::Ttml {
+            return Ok(ttml);
+        }
+        Ok(req.format.render(&ttml)?)
     }
 
     async fn lyrics_ttml(
@@ -211,6 +232,24 @@ mod tests {
         let (client, req) = request(&server);
         let cancel = CancellationToken::new();
         assert_eq!(client.lyrics(&cancel, &req).await.unwrap(), "Line");
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_line_lyrics_if_the_syllable_track_is_missing() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/catalog/us/songs/1%202/syllable-lyrics"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server).await;
+        let ttml = r#"<tt><body><div><p begin="1s" end="2s">Line lyrics</p></div></body></tt>"#;
+        Mock::given(path("/v1/catalog/us/songs/1%202/lyrics"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"attributes": {"ttml": ttml}}]
+            })))
+            .expect(1)
+            .mount(&server).await;
+        let (client, req) = request(&server);
+        assert_eq!(client.lyrics(&CancellationToken::new(), &req).await.unwrap(), "[00:01.00]Line lyrics");
     }
 
     #[tokio::test]

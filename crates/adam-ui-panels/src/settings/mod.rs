@@ -384,7 +384,6 @@ impl SettingsPage {
 
 /// The description of a stored setting that no part of Adam reads yet: it must not look as if
 /// it worked.
-pub(crate) const NOT_USED_YET: &str = "Saved, but downloads do not use it yet.";
 
 /// The model's refusal, as a sentence that says what to do.
 pub(crate) fn refusal(e: &SettingsError) -> String {

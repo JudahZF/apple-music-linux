@@ -467,6 +467,7 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
             "crossfade-sec": 4, "xf-station": false, "artwork-size": "3000", "dl-mv-quality": "720p",
             "embed-artwork": false, "embed-lyrics": false, "download-overwrite": "rename",
             "save-lrc-sidecar": true, "lyrics-format": "srt", "lyrics-type": "syllable-lyrics",
+            "dl-timed-lyrics": false, "dl-motion-art": true,
             "convert-to-flac": true, "keep-original": true, "retry-timeout": "60", "persistLimitMB": 800, "hideRadio": true, "artTheme": false,
             "explicit-enabled": false, "adm-enabled": true, "adm-marker": "{M}",
             "zoomFactor": 1.25, "themeMode": "accent", "somethingElse": {"kept": 1},
@@ -510,6 +511,8 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     let d = &s.downloads;
     let export = serde_json::to_value(ExportRequest::new("42", ExportKind::Song, d, false)).unwrap();
     assert_eq!(export["options"]["saveLrcSidecar"], true);
+    assert_eq!(export["options"]["timedLyrics"], false);
+    assert_eq!(export["options"]["motionArtwork"], true);
     assert_eq!(export["options"]["overwritePolicy"], "rename");
     assert_eq!(export["options"]["embedArtwork"], false);
     assert_eq!(export["options"]["embedLyrics"], false);

@@ -6,7 +6,7 @@ use adam_ui::components::Button;
 use adam_ui::theme::ActiveTheme;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, Window, div};
 
-use super::{NOT_USED_YET, SettingsPage};
+use super::SettingsPage;
 use crate::ui::{self, group, row, run};
 
 /// The engine's folder when none is set.
@@ -191,7 +191,7 @@ impl SettingsPage {
                 |s, on| s.downloads.motion_artwork = on,
                 cx,
             )
-            .description(NOT_USED_YET)
+            .description("Save the album’s animated cover as a separate MP4 when available.")
             .into_any_element(),
             self.toggle(
                 "lyrics",
@@ -211,12 +211,12 @@ impl SettingsPage {
             .into_any_element(),
             self.toggle(
                 "timed-lyrics",
-                "Timed lyrics",
+                "Include timestamps in embedded lyrics",
                 d.timed_lyrics,
                 |s, on| s.downloads.timed_lyrics = on,
                 cx,
             )
-            .description(NOT_USED_YET)
+            .description("Lyrics files and video subtitles keep their own timing.")
             .into_any_element(),
         ];
         if d.embed_lyrics || d.save_lrc_sidecar {

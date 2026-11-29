@@ -147,6 +147,18 @@ pub(crate) async fn convert_to_flac(
     ffmpeg(cancel, &bin, &args).await
 }
 
+/// Remuxes a locally assembled motion cover into a standalone silent MP4.
+pub(crate) async fn motion_cover(
+    cancel: &CancellationToken, ffmpeg_path: &str, source: &Path, destination: &Path,
+) -> Result<(), ToolError> {
+    let bin = resolve_ffmpeg(ffmpeg_path)?;
+    let mut args: Vec<OsString> = os(&["-protocol_whitelist", "file", "-i"]).collect();
+    args.push(source.into());
+    args.extend(os(&["-map", "0:v:0", "-an", "-c:v", "copy", "-movflags", "+faststart", "-f", "mp4", "-y"]));
+    args.push(destination.into());
+    ffmpeg(cancel, &bin, &args).await
+}
+
 /// Combines a video-only and an audio-only fMP4 into one MP4 with `-c copy`. Music-video
 /// sessions deliver the two separately.
 pub(crate) async fn mux_video_audio(
@@ -359,5 +371,12 @@ mod media_tests {
         let codecs: Vec<_> = data["streams"].as_array().unwrap().iter()
             .map(|stream| stream["codec_name"].as_str().unwrap()).collect();
         assert_eq!(codecs, ["mpeg4", "aac", "mov_text"]);
+
+        let motion = dir.path().join("clip.motion.mp4");
+        motion_cover(&cancel, &ffmpeg_bin, &video, &motion).await.unwrap();
+        let data = probe(&motion, &["-show_entries", "stream=codec_name,codec_type"]);
+        let codecs: Vec<_> = data["streams"].as_array().unwrap().iter()
+            .map(|stream| stream["codec_name"].as_str().unwrap()).collect();
+        assert_eq!(codecs, ["mpeg4"]);
     }
 }

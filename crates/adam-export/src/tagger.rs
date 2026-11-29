@@ -43,6 +43,7 @@ pub(crate) struct TrackMeta {
     /// Lyrics selected for embedding, also used when converting to FLAC.
     pub lyrics: String,
     pub lyrics_song_id: String,
+    pub album_id: String,
 }
 
 /// Why tagging failed. Tagging failures are logged, never fatal to an export.
