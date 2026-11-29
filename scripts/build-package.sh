@@ -13,10 +13,11 @@
 #   share/applications/adam.desktop, share/icons/hicolor/*/apps/adam.*
 #   LICENSE, NOTICE.md, licenses/, BUILD_INFO
 #
-# Usage: scripts/build-package.sh [--local] [--out DIR]
+# Usage: scripts/build-package.sh [--local] [--out DIR] [--profile dev|release]
 #   --local   a package for this machine only: skip the portability checks (glibc baseline, a
 #             standard ELF interpreter). Needed on NixOS, where everything links /nix/store.
 #   --out     the package directory (default dist/adam-<arch>)
+#   --profile use dev for local testing; release is the default
 #
 # Inputs:
 #   libhybris  drm/ in this checkout (x86-64 only), or ADAM_HYBRIS_DIR: a directory with
@@ -33,9 +34,11 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="$(uname -m)"
 LOCAL=0
 OUT="$REPO/dist/adam-$ARCH"
+PROFILE=release
 while [ $# -gt 0 ]; do
     case "$1" in
         --local) LOCAL=1; shift ;;
+        --profile) PROFILE="${2:?--profile needs dev or release}"; shift 2 ;;
         --out)   OUT="${2:?--out needs a directory}"; shift 2 ;;
         -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
@@ -43,6 +46,12 @@ while [ $# -gt 0 ]; do
 done
 
 die() { echo "Error: $*" >&2; exit 1; }
+
+case "$PROFILE:$LOCAL" in
+    release:*) PROFILE_DIR=release ;;
+    dev:1) PROFILE_DIR=debug ;;
+    *) die "--profile dev requires --local, and the only profiles are dev and release" ;;
+esac
 
 for tool in cargo "${CC:-cc}" objdump readelf ldd od; do
     command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but not installed"
@@ -85,9 +94,9 @@ fi
 echo "Building Adam $VERSION ($COMMIT) for $ARCH → $OUT"
 
 # ── 1. the binary ─────────────────────────────────────────────────────────────
-echo "[1/5] cargo build --release -p adam"
-cargo build --manifest-path "$REPO/Cargo.toml" --release -p adam
-BIN="${CARGO_TARGET_DIR:-$REPO/target}/release/adam"
+echo "[1/5] cargo build --locked --profile $PROFILE -p adam"
+cargo build --manifest-path "$REPO/Cargo.toml" --locked --profile "$PROFILE" -p adam
+BIN="${CARGO_TARGET_DIR:-$REPO/target}/$PROFILE_DIR/adam"
 real_elf "$BIN"
 
 rm -rf "$OUT"
