@@ -284,15 +284,15 @@ impl Track {
         }
     }
 
-    /// Adds the time since the last tick to the played time and returns it.
-    /// Whether the position takes the deck's time `deck_ms`. After the source ended, libvlc's
-    /// time stops while the last fragment still plays and the position runs on the clock
-    /// (`tick`). A late value from the deck is then behind the audio and must not pull the
-    /// position back. A seek in progress always follows the deck, so a rewind is seen.
+    /// libvlc's clock stops at the last buffered fragment while its audio still plays.
+    /// This also happens on a failed ALAC stream, where the source reports no clean end.
+    /// Keep the running position in both cases, except during an explicit seek.
     fn follows_deck(&self, deck_ms: u64, source_ended: bool) -> bool {
-        !source_ended || self.seek_guard.is_some() || deck_ms >= self.position_ms
+        let alac = self.session.as_ref().is_some_and(|session| session.codec == Codec::Alac);
+        !(source_ended || alac) || self.seek_guard.is_some() || deck_ms >= self.position_ms
     }
 
+    /// Adds the time since the last tick to the played time and returns it.
     fn account_played(&mut self, now: Instant) -> Duration {
         let Some(last) = self.last_tick.replace(now) else {
             self.last_tick = None;

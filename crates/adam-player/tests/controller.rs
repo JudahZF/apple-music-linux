@@ -653,6 +653,12 @@ async fn truncated_lossless_playback_resumes_without_reloading_the_broken_source
     h.send(play_now(songs(&["1", "2"]), 0)).await;
     let first = h.until_playing("1").await;
     h.decks[0].set_position(100_000);
+    wait(1.0).await;
+    let audible_position = h.state().position_ms;
+    assert!(audible_position >= 100_000);
+    // libvlc can report an older sample's timestamp as the last buffered fragment drains.
+    h.decks[0].set_position(86_000);
+    wait(0.2).await;
     h.decks[0].end(DeckEvent::Ended { source_eof: false });
     wait(0.6).await;
     h.until_playing("1").await;
@@ -662,7 +668,7 @@ async fn truncated_lossless_playback_resumes_without_reloading_the_broken_source
     assert_eq!(current_opens, ["open 1 lossless", "open 1 aac"]);
     assert_eq!(state.generation, first.generation);
     assert_eq!(state.queue.current_index, Some(0));
-    assert!(state.position_ms >= 100_000);
+    assert!(state.position_ms >= audible_position);
     assert!(state.quality.unwrap().fell_back);
 }
 
