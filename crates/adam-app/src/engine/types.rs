@@ -244,6 +244,8 @@ pub enum LyricsFormat {
 }
 
 impl LyricsFormat {
+    pub const ALL: [Self; 4] = [Self::Lrc, Self::Ttml, Self::Srt, Self::Vtt];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lrc => "lrc",
@@ -263,6 +265,8 @@ pub enum LyricsKind {
 }
 
 impl LyricsKind {
+    pub const ALL: [Self; 2] = [Self::Lines, Self::Syllables];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lines => "lyrics",
@@ -359,13 +363,13 @@ impl ExportRequest {
                 embed_artwork: d.embed_artwork,
                 artwork_size: d.artwork_size.pixels(),
                 embed_lyrics: d.embed_lyrics,
-                lrc_format: LyricsFormat::Lrc.as_str(),
-                lrc_type: LyricsKind::Lines.as_str(),
+                lrc_format: d.lyrics_format.as_str(),
+                lrc_type: d.lyrics_kind.as_str(),
                 save_lrc_sidecar: d.save_lrc_sidecar,
                 overwrite_policy: "skip",
                 convert_to_flac: d.ffmpeg_enabled,
                 ffmpeg_path: d.ffmpeg_path.clone(),
-                keep_original: false,
+                keep_original: d.keep_original,
                 explicit_choice: d.explicit_marker.choice().to_owned(),
                 clean_choice: d.clean_marker.choice().to_owned(),
                 master_choice: d.master_marker.choice().to_owned(),

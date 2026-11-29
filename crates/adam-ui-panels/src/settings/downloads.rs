@@ -192,7 +192,7 @@ impl SettingsPage {
             .into_any_element(),
             self.toggle(
                 "lrc-sidecar",
-                "Save synced lyrics as .lrc",
+                "Save synced lyrics as a separate file",
                 d.save_lrc_sidecar,
                 |s, on| s.downloads.save_lrc_sidecar = on,
                 cx,
@@ -208,12 +208,18 @@ impl SettingsPage {
             .description(NOT_USED_YET)
             .into_any_element(),
         ];
+        if d.embed_lyrics || d.save_lrc_sidecar {
+            artwork.push(row("Lyrics format", None, self.c.lyrics_format.select.clone(), cx));
+            artwork.push(row("Lyrics timing", None, self.c.lyrics_kind.select.clone(), cx));
+        }
         for key in [
             "embed-art",
             "dl-artwork",
             "motion-art",
             "lyrics",
             "lrc-sidecar",
+            "lyrics-format",
+            "lyrics-kind",
             "timed-lyrics",
         ] {
             artwork.extend(self.refusal_of(key, cx));
@@ -288,6 +294,19 @@ impl SettingsPage {
             ),
             ui::note(ffmpeg_status, cx),
         ];
+        if d.ffmpeg_enabled {
+            ffmpeg.push(
+                self.toggle(
+                    "keep-original",
+                    "Keep original ALAC",
+                    d.keep_original,
+                    |s, on| s.downloads.keep_original = on,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        ffmpeg.extend(self.refusal_of("keep-original", cx));
         ffmpeg.extend(self.refusal_of("ffmpeg", cx));
         ffmpeg.extend(self.refusal_of("ffmpeg-path", cx));
 

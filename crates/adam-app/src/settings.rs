@@ -31,6 +31,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast, watch};
 use tracing::warn;
 
+use crate::engine::types::{LyricsFormat, LyricsKind};
 use crate::engine::{EngineClient, EngineEvent};
 
 // ── The model ────────────────────────────────────────────────────────────────
@@ -100,6 +101,8 @@ pub struct Downloads {
     pub folder: String,
     /// `dl-ffmpeg-enabled`: re-encode with FFmpeg.
     pub ffmpeg_enabled: bool,
+    /// Retain the downloaded ALAC when conversion to FLAC succeeds.
+    pub keep_original: bool,
     /// `ffmpeg-path`; empty: `ffmpeg` from `PATH`.
     pub ffmpeg_path: String,
     /// `dl-embed-art`.
@@ -114,6 +117,8 @@ pub struct Downloads {
     pub embed_lyrics: bool,
     /// `save-lrc-sidecar`: write synced lyrics as a separate file.
     pub save_lrc_sidecar: bool,
+    pub lyrics_format: LyricsFormat,
+    pub lyrics_kind: LyricsKind,
     /// `dl-timed-lyrics` (SYLT).
     pub timed_lyrics: bool,
     /// `explicit-enabled` / `explicit-marker`.
@@ -577,7 +582,12 @@ impl Settings {
                     .unwrap_or(DEFAULT_ALBUM_TEMPLATE)
                     .to_owned(),
                 folder: saved.pref_str(DL_FOLDER).unwrap_or_default().to_owned(),
-                ffmpeg_enabled: saved.pref_truthy(DL_FFMPEG),
+                ffmpeg_enabled: if saved.pref(DL_FFMPEG).is_some() {
+                    saved.pref_truthy(DL_FFMPEG)
+                } else {
+                    saved.pref_truthy(LEGACY_FLAC)
+                },
+                keep_original: saved.pref_truthy(DL_KEEP_ORIGINAL),
                 ffmpeg_path: saved.pref_str(FFMPEG_PATH).unwrap_or_default().to_owned(),
                 embed_artwork: saved.pref_on_unless_false(DL_EMBED_ART),
                 motion_artwork: saved.pref_truthy(DL_MOTION_ART),
@@ -591,6 +601,14 @@ impl Settings {
                     .unwrap_or_default(),
                 embed_lyrics: saved.pref_on_unless_false(DL_LYRICS),
                 save_lrc_sidecar: saved.pref_truthy(DL_LRC_SIDECAR),
+                lyrics_format: LyricsFormat::ALL
+                    .into_iter()
+                    .find(|format| saved.pref_str(DL_LYRICS_FORMAT) == Some(format.as_str()))
+                    .unwrap_or_default(),
+                lyrics_kind: LyricsKind::ALL
+                    .into_iter()
+                    .find(|kind| saved.pref_str(DL_LYRICS_KIND) == Some(kind.as_str()))
+                    .unwrap_or_default(),
                 timed_lyrics: saved.pref_on_unless_false(DL_TIMED_LYRICS),
                 explicit_marker: marker(saved.pref_on_unless_false(EXPLICIT_ON), EXPLICIT_TEXT, "[E]"),
                 clean_marker: marker(saved.pref_truthy(CLEAN_ON), CLEAN_TEXT, "[C]"),
@@ -648,6 +666,7 @@ impl Settings {
             (Pref(DL_ALBUM), json!(d.album_template)),
             (Pref(DL_FOLDER), json!(d.folder)),
             (Pref(DL_FFMPEG), json!(d.ffmpeg_enabled)),
+            (Pref(DL_KEEP_ORIGINAL), json!(d.keep_original)),
             (Pref(FFMPEG_PATH), json!(d.ffmpeg_path)),
             (Pref(DL_EMBED_ART), json!(d.embed_artwork)),
             (Pref(DL_MOTION_ART), json!(d.motion_artwork)),
@@ -655,6 +674,8 @@ impl Settings {
             (Pref(DL_ART_SIZE), json!(d.artwork_size.pixels().to_string())),
             (Pref(DL_LYRICS), json!(d.embed_lyrics)),
             (Pref(DL_LRC_SIDECAR), json!(d.save_lrc_sidecar)),
+            (Pref(DL_LYRICS_FORMAT), json!(d.lyrics_format.as_str())),
+            (Pref(DL_LYRICS_KIND), json!(d.lyrics_kind.as_str())),
             (Pref(DL_TIMED_LYRICS), json!(d.timed_lyrics)),
             (Pref(EXPLICIT_ON), json!(d.explicit_marker.enabled)),
             (Pref(EXPLICIT_TEXT), json!(d.explicit_marker.text)),
@@ -725,6 +746,8 @@ const DL_TRACK: &str = "dl-filename-track";
 const DL_ALBUM: &str = "dl-dirname-album";
 const DL_FOLDER: &str = "download-dir";
 const DL_FFMPEG: &str = "dl-ffmpeg-enabled";
+const LEGACY_FLAC: &str = "convert-to-flac";
+const DL_KEEP_ORIGINAL: &str = "keep-original";
 const FFMPEG_PATH: &str = "ffmpeg-path";
 const DL_EMBED_ART: &str = "dl-embed-art";
 const DL_MOTION_ART: &str = "dl-motion-art";
@@ -732,6 +755,8 @@ const DL_MV_QUALITY: &str = "dl-mv-quality";
 const DL_ART_SIZE: &str = "dl-artwork-size";
 const DL_LYRICS: &str = "dl-lyrics";
 const DL_LRC_SIDECAR: &str = "save-lrc-sidecar";
+const DL_LYRICS_FORMAT: &str = "lyrics-format";
+const DL_LYRICS_KIND: &str = "lyrics-type";
 const DL_TIMED_LYRICS: &str = "dl-timed-lyrics";
 const EXPLICIT_ON: &str = "explicit-enabled";
 const EXPLICIT_TEXT: &str = "explicit-marker";

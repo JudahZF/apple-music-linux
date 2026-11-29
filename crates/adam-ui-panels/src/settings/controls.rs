@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adam_app::engine::types::{LyricsFormat, LyricsKind};
 use adam_app::settings::{ArtworkSize, MvDownloadQuality, Settings};
 use adam_player::model::StreamingQuality;
 use adam_ui::components::{Select, SelectEvent, Slider, SliderEvent, TextInput, TextInputEvent};
@@ -204,6 +205,8 @@ pub struct Controls {
     pub dl_quality: Choice<StreamingQuality>,
     pub dl_mv: Choice<MvDownloadQuality>,
     pub dl_artwork: Choice<ArtworkSize>,
+    pub lyrics_format: Choice<LyricsFormat>,
+    pub lyrics_kind: Choice<LyricsKind>,
     pub retry_delay: Choice<u32>,
     pub ttl: Choice<u32>,
     pub zoom: Choice<u32>,
@@ -309,6 +312,38 @@ impl Controls {
                 d.artwork_size,
                 |p, a, cx| {
                     p.write("dl-artwork", |s| s.downloads.artwork_size = a, cx);
+                },
+                subs,
+                cx,
+            ),
+            lyrics_format: Choice::new(
+                "Lyrics format",
+                LyricsFormat::ALL
+                    .into_iter()
+                    .map(|format| (format, format.as_str().to_ascii_uppercase().into()))
+                    .collect(),
+                d.lyrics_format,
+                |p, format, cx| {
+                    p.write("lyrics-format", |s| s.downloads.lyrics_format = format, cx);
+                },
+                subs,
+                cx,
+            ),
+            lyrics_kind: Choice::new(
+                "Lyrics timing",
+                LyricsKind::ALL
+                    .into_iter()
+                    .map(|kind| {
+                        let label = match kind {
+                            LyricsKind::Lines => "Line by line",
+                            LyricsKind::Syllables => "Syllable by syllable",
+                        };
+                        (kind, label.into())
+                    })
+                    .collect(),
+                d.lyrics_kind,
+                |p, kind, cx| {
+                    p.write("lyrics-kind", |s| s.downloads.lyrics_kind = kind, cx);
                 },
                 subs,
                 cx,
@@ -503,6 +538,8 @@ impl SettingsPage {
         c.dl_quality.show(s.downloads.quality, cx);
         c.dl_mv.show(s.downloads.mv_quality, cx);
         c.dl_artwork.show(s.downloads.artwork_size, cx);
+        c.lyrics_format.show(s.downloads.lyrics_format, cx);
+        c.lyrics_kind.show(s.downloads.lyrics_kind, cx);
         c.retry_delay.show(s.downloads.retry_after_secs, cx);
         c.ttl.show(s.storage.song_cache_ttl_days.unwrap_or(0), cx);
         c.zoom.show(zoom_percent(s.appearance.zoom), cx);

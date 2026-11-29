@@ -465,7 +465,8 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
         json!({
             "streaming-quality": "hi-res-lossless", "lossless-enabled": false,
             "crossfade-sec": 4, "xf-station": false, "dl-artwork-size": "3000", "dl-mv-quality": "720p",
-            "save-lrc-sidecar": true, "retry-timeout": "60", "persistLimitMB": 800, "hideRadio": true, "artTheme": false,
+            "save-lrc-sidecar": true, "lyrics-format": "srt", "lyrics-type": "syllable-lyrics",
+            "convert-to-flac": true, "keep-original": true, "retry-timeout": "60", "persistLimitMB": 800, "hideRadio": true, "artTheme": false,
             "explicit-enabled": false, "adm-enabled": true, "adm-marker": "{M}",
             "zoomFactor": 1.25, "themeMode": "accent", "somethingElse": {"kept": 1},
         })
@@ -493,7 +494,10 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     let d = &s.downloads;
     let export = serde_json::to_value(ExportRequest::new("42", ExportKind::Song, d, false)).unwrap();
     assert_eq!(export["options"]["saveLrcSidecar"], true);
-    assert_eq!(export["options"]["lrcFormat"], "lrc");
+    assert_eq!(export["options"]["lrcFormat"], "srt");
+    assert_eq!(export["options"]["lrcType"], "syllable-lyrics");
+    assert_eq!(export["options"]["convertToFlac"], true);
+    assert_eq!(export["options"]["keepOriginal"], true);
     assert_eq!((d.artwork_size.pixels(), d.mv_quality.max_height(), d.retry_after_secs), (3000, 720, 60));
     assert_eq!((d.explicit_marker.choice(), d.clean_marker.choice(), d.master_marker.choice()), ("", "", "{M}"));
     assert_eq!(d.track_template, "{track_number:02d} - {title}");
@@ -511,6 +515,8 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
             s.integrations.discord = false;
             s.playback.mv_max_height = 720;
             s.downloads.save_lrc_sidecar = false;
+            s.downloads.ffmpeg_enabled = false;
+            s.downloads.keep_original = false;
         })
         .unwrap();
     assert!(watcher.has_changed().unwrap());
@@ -519,6 +525,8 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     assert_eq!(file["lossless-enabled"], true);
     assert_eq!(file["adam-mv-quality"], 720);
     assert_eq!(file["save-lrc-sidecar"], false);
+    assert_eq!(file["dl-ffmpeg-enabled"], false);
+    assert_eq!(file["keep-original"], false);
     assert_eq!(file["somethingElse"], json!({"kept": 1}), "unknown keys survive");
     assert_eq!(file["themeMode"], "accent");
     assert!(file.get("dl-quality").is_none(), "unchanged settings are not written");
