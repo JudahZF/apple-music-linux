@@ -361,7 +361,7 @@ impl ExportRequest {
                 embed_lyrics: d.embed_lyrics,
                 lrc_format: LyricsFormat::Lrc.as_str(),
                 lrc_type: LyricsKind::Lines.as_str(),
-                save_lrc_sidecar: false,
+                save_lrc_sidecar: d.save_lrc_sidecar,
                 overwrite_policy: "skip",
                 convert_to_flac: d.ffmpeg_enabled,
                 ffmpeg_path: d.ffmpeg_path.clone(),

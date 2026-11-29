@@ -170,16 +170,16 @@ pub(crate) const MAX_RENAME_ATTEMPTS: usize = 10_000;
 /// Moves `tmp` to `dest` honouring `policy` without a check-then-act gap: overwrite replaces;
 /// rename takes the first free `name (N).ext`; skip keeps the existing file. The claim on a name
 /// is a hard link, which fails atomically when the name is taken; without hard links,
-/// [`move_no_replace`] is just as atomic. Returns where the content ended up (the existing file
-/// when skipped). `tmp` is gone afterwards, also on failure.
+/// [`move_no_replace`] is just as atomic. Returns the selected path and whether content was
+/// written. `tmp` is gone afterwards, also on failure.
 pub(crate) fn move_no_clobber(
     tmp: &Path,
     dest: &str,
     policy: OverwritePolicy,
     max_attempts: usize,
-) -> io::Result<String> {
+) -> io::Result<(String, bool)> {
     if policy == OverwritePolicy::Overwrite {
-        return move_file(tmp, Path::new(dest)).map(|()| dest.to_owned());
+        return move_file(tmp, Path::new(dest)).map(|()| (dest.to_owned(), true));
     }
     let ext = path::ext(dest);
     let base = &dest[..dest.len() - ext.len()];
@@ -192,13 +192,13 @@ pub(crate) fn move_no_clobber(
         match fs::hard_link(tmp, &candidate) {
             Ok(()) => {
                 let _ = fs::remove_file(tmp);
-                return Ok(candidate);
+                return Ok((candidate, true));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             // No hard links here (or another device): a move that atomically refuses an
             // existing name, so a file created meanwhile is never replaced.
             Err(_) => match move_no_replace(tmp, Path::new(&candidate)) {
-                Ok(()) => return Ok(candidate),
+                Ok(()) => return Ok((candidate, true)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => {
                     let _ = fs::remove_file(tmp);
@@ -209,7 +209,7 @@ pub(crate) fn move_no_clobber(
         // The name is taken.
         if policy == OverwritePolicy::Skip {
             let _ = fs::remove_file(tmp);
-            return Ok(dest.to_owned());
+            return Ok((dest.to_owned(), false));
         }
     }
     let _ = fs::remove_file(tmp);
@@ -217,6 +217,23 @@ pub(crate) fn move_no_clobber(
         "no free name for {} after {max_attempts} attempts",
         path::base(dest)
     )))
+}
+
+/// Writes a complete sidecar beside newly exported media, preserving any existing sidecar
+/// unless the caller explicitly requested overwrite.
+pub(crate) fn write_sidecar(path: &Path, lyrics: &str, replace: bool) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut temp = tempfile::Builder::new().prefix(".am-lyrics-").tempfile_in(dir)?;
+    temp.write_all(lyrics.as_bytes())?;
+    if replace {
+        temp.persist(path).map(drop).map_err(|error| error.error)
+    } else {
+        match temp.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error),
+        }
+    }
 }
 
 /// Renames `src` over `dst`, falling back to an atomic copy across devices.
@@ -320,7 +337,7 @@ mod tests {
         let dest = write(dir.path(), "a.m4a", "old");
         let tmp = write(dir.path(), ".tmp", "new");
         let got = move_no_clobber(&tmp, &s(&dest), OverwritePolicy::Skip, MAX_RENAME_ATTEMPTS);
-        assert_eq!(got.unwrap(), s(&dest));
+        assert_eq!(got.unwrap(), (s(&dest), false));
         assert_eq!(read(&dest), "old", "skip policy overwrote an existing file");
         assert!(!tmp.exists(), "temp file left behind");
     }
@@ -333,8 +350,9 @@ mod tests {
         let tmp = write(dir.path(), ".tmp", "three");
         let got =
             move_no_clobber(&tmp, &s(&dest), OverwritePolicy::Rename, MAX_RENAME_ATTEMPTS).unwrap();
-        assert_eq!(path::base(&got), "a (2).m4a");
-        assert_eq!(read(&got), "three");
+        assert!(got.1);
+        assert_eq!(path::base(&got.0), "a (2).m4a");
+        assert_eq!(read(&got.0), "three");
         assert_eq!(read(&dest), "one", "existing file clobbered");
     }
 
@@ -353,8 +371,29 @@ mod tests {
         let tmp = write(dir.path(), ".tmp", "x");
         let dest = s(&dir.path().join("fresh.m4a"));
         let got = move_no_clobber(&tmp, &dest, OverwritePolicy::Skip, MAX_RENAME_ATTEMPTS).unwrap();
-        assert_eq!(got, dest);
+        assert_eq!(got, (dest.clone(), true));
         assert_eq!(read(&dest), "x");
+    }
+
+    #[test]
+    fn sidecar_uses_the_selected_media_name_and_respects_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = write(dir.path(), "a.m4a", "old audio");
+        let original_sidecar = write(dir.path(), "a.lrc", "old lyrics");
+        let tmp = write(dir.path(), ".tmp", "new audio");
+        let (output, written) =
+            move_no_clobber(&tmp, &s(&dest), OverwritePolicy::Rename, MAX_RENAME_ATTEMPTS).unwrap();
+        assert!(written);
+
+        let sidecar = Path::new(&output).with_extension("lrc");
+        assert_eq!(sidecar, dir.path().join("a (1).lrc"));
+        write_sidecar(&sidecar, "[00:01.00]New lyrics", false).unwrap();
+        write_sidecar(&sidecar, "collision", false).unwrap();
+        assert_eq!(read(&sidecar), "[00:01.00]New lyrics");
+        assert_eq!(read(original_sidecar), "old lyrics");
+
+        write_sidecar(&sidecar, "replacement", true).unwrap();
+        assert_eq!(read(sidecar), "replacement");
     }
 
     #[test]

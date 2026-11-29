@@ -35,7 +35,7 @@ use crate::tagger::{self, DEFAULT_ARTWORK_SIZE, TrackMeta};
 use crate::template::{self, TemplateVars};
 use crate::throttle::BwController;
 use crate::tool::{self, ToolError, ToolTrustError};
-use crate::{EventSink, MoreRoots, path};
+use crate::{EventSink, MoreRoots};
 
 /// How long [`Manager::stop`] waits for running exports. Cancelled jobs stop their tools
 /// (SIGTERM, then a kill after the tool grace period), so this stays under the shell's kill
@@ -1183,20 +1183,16 @@ impl Inner {
             } else {
                 None
             };
-            let (path, meta, lyrics) = (tmp.clone(), meta.clone(), lyrics.clone());
-            let tagged = tokio::task::spawn_blocking(move || tagger::tag_file(&path, &meta, artwork, &lyrics)).await;
+            let (path, meta) = (tmp.clone(), meta.clone());
+            let embedded_lyrics = if opts.embed_lyrics { lyrics.clone() } else { String::new() };
+            let tagged = tokio::task::spawn_blocking(move || {
+                tagger::tag_file(&path, &meta, artwork, &embedded_lyrics)
+            })
+            .await;
             match tagged {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!(asset = %req.asset_id, "export: tag warning: {e}"),
                 Err(e) => warn!(asset = %req.asset_id, "export: tagger failed: {e}"),
-            }
-        }
-
-        if opts.save_lrc_sidecar && !lyrics.is_empty() {
-            let base = &final_path[..final_path.len() - path::ext(&final_path).len()];
-            let sidecar = format!("{base}.{}", lyrics_ext(opts.lrc_format));
-            if let Err(e) = tokio::fs::write(&sidecar, &lyrics).await {
-                warn!(asset = %req.asset_id, "export: lyrics sidecar: {e}");
             }
         }
 
@@ -1218,13 +1214,22 @@ impl Inner {
         // file since, so the policy is enforced atomically here.
         let policy = opts.overwrite_policy;
         let mut output = String::new();
+        let mut output_written = false;
         for (i, (tmp, dest)) in moves.into_iter().enumerate() {
             let target = dest.clone();
-            let moved = blocking(move || fs::move_no_clobber(&tmp, &target, policy, MAX_RENAME_ATTEMPTS))
+            let (moved, written) = blocking(move || fs::move_no_clobber(&tmp, &target, policy, MAX_RENAME_ATTEMPTS))
                 .await
                 .map_err(|source| JobError::Move { dest, source })?;
             if i == 0 {
                 output = moved;
+                output_written = written;
+            }
+        }
+        if opts.save_lrc_sidecar && output_written && !lyrics.is_empty() {
+            let sidecar = Path::new(&output).with_extension(lyrics_ext(opts.lrc_format));
+            let replace = policy == fs::OverwritePolicy::Overwrite;
+            if let Err(e) = blocking(move || fs::write_sidecar(&sidecar, &lyrics, replace)).await {
+                warn!(asset = %req.asset_id, "export: lyrics sidecar: {e}");
             }
         }
         self.set_output(id, &output);
@@ -1232,7 +1237,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Fetches a music video's TTML lyrics, embeds them as a subtitle track when possible, and
+    /// Fetches a music video's TTML lyrics, embeds them as subtitles if requested and possible, and
     /// returns them in the requested format (empty when there are none).
     async fn music_video_lyrics(&self, item: &WorkItem, sf: &str, lang: &str, tmp: &Path) -> String {
         let (req, cancel) = (&item.req, &item.cancel);
@@ -1251,7 +1256,7 @@ impl Inner {
             _ => return String::new(),
         };
         let srt = ttml_to_srt(&ttml).unwrap_or_default();
-        if !srt.is_empty() {
+        if opts.embed_lyrics && !srt.is_empty() {
             let srt_path = with_suffix(tmp, ".srt");
             if tokio::fs::write(&srt_path, &srt).await.is_ok() {
                 if let Err(e) = ffmpeg::add_subtitle_track(cancel, &opts.ffmpeg_path, tmp, &srt_path).await {

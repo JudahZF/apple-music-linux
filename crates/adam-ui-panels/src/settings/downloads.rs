@@ -191,6 +191,14 @@ impl SettingsPage {
             )
             .into_any_element(),
             self.toggle(
+                "lrc-sidecar",
+                "Save synced lyrics as .lrc",
+                d.save_lrc_sidecar,
+                |s, on| s.downloads.save_lrc_sidecar = on,
+                cx,
+            )
+            .into_any_element(),
+            self.toggle(
                 "timed-lyrics",
                 "Timed lyrics",
                 d.timed_lyrics,
@@ -205,6 +213,7 @@ impl SettingsPage {
             "dl-artwork",
             "motion-art",
             "lyrics",
+            "lrc-sidecar",
             "timed-lyrics",
         ] {
             artwork.extend(self.refusal_of(key, cx));

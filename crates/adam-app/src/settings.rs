@@ -112,6 +112,8 @@ pub struct Downloads {
     pub artwork_size: ArtworkSize,
     /// `dl-lyrics`.
     pub embed_lyrics: bool,
+    /// `save-lrc-sidecar`: write synced lyrics as a separate file.
+    pub save_lrc_sidecar: bool,
     /// `dl-timed-lyrics` (SYLT).
     pub timed_lyrics: bool,
     /// `explicit-enabled` / `explicit-marker`.
@@ -588,6 +590,7 @@ impl Settings {
                     .and_then(ArtworkSize::parse)
                     .unwrap_or_default(),
                 embed_lyrics: saved.pref_on_unless_false(DL_LYRICS),
+                save_lrc_sidecar: saved.pref_truthy(DL_LRC_SIDECAR),
                 timed_lyrics: saved.pref_on_unless_false(DL_TIMED_LYRICS),
                 explicit_marker: marker(saved.pref_on_unless_false(EXPLICIT_ON), EXPLICIT_TEXT, "[E]"),
                 clean_marker: marker(saved.pref_truthy(CLEAN_ON), CLEAN_TEXT, "[C]"),
@@ -651,6 +654,7 @@ impl Settings {
             (Pref(DL_MV_QUALITY), json!(d.mv_quality.key())),
             (Pref(DL_ART_SIZE), json!(d.artwork_size.pixels().to_string())),
             (Pref(DL_LYRICS), json!(d.embed_lyrics)),
+            (Pref(DL_LRC_SIDECAR), json!(d.save_lrc_sidecar)),
             (Pref(DL_TIMED_LYRICS), json!(d.timed_lyrics)),
             (Pref(EXPLICIT_ON), json!(d.explicit_marker.enabled)),
             (Pref(EXPLICIT_TEXT), json!(d.explicit_marker.text)),
@@ -727,6 +731,7 @@ const DL_MOTION_ART: &str = "dl-motion-art";
 const DL_MV_QUALITY: &str = "dl-mv-quality";
 const DL_ART_SIZE: &str = "dl-artwork-size";
 const DL_LYRICS: &str = "dl-lyrics";
+const DL_LRC_SIDECAR: &str = "save-lrc-sidecar";
 const DL_TIMED_LYRICS: &str = "dl-timed-lyrics";
 const EXPLICIT_ON: &str = "explicit-enabled";
 const EXPLICIT_TEXT: &str = "explicit-marker";
