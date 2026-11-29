@@ -315,6 +315,49 @@ mod media_tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe to generate and inspect cover fixtures"]
+    async fn preserves_flac_static_cover_with_bundled_ffmpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg_bin = std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
+        let cancel = CancellationToken::new();
+        let meta = TrackMeta::default();
+
+        for (extension, codec) in [("jpg", "mjpeg"), ("png", "png")] {
+            let cover = dir.path().join(format!("cover.{extension}"));
+            let source = dir.path().join(format!("source-{extension}.m4a"));
+            let generate = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=size=32x32"])
+                .args(["-frames:v", "1", "-threads:v", "1"])
+                .arg(&cover)
+                .output().unwrap();
+            assert!(generate.status.success(), "{}", String::from_utf8_lossy(&generate.stderr));
+            let generate = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-i"])
+                .arg(&cover)
+                .args(["-map", "0:a", "-map", "1:v", "-c:a", "alac", "-c:v", "copy", "-disposition:v", "attached_pic"])
+                .arg(&source)
+                .output().unwrap();
+            assert!(generate.status.success(), "{}", String::from_utf8_lossy(&generate.stderr));
+
+            for art in [None, Some(cover.as_path())] {
+                let output = dir.path().join("cover.flac");
+                convert_to_flac(&cancel, &ffmpeg_bin, &source, art, &output, &meta).await.unwrap();
+                let probe = Command::new("ffprobe")
+                    .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,width,height:stream_disposition=attached_pic", "-of", "json"])
+                    .arg(&output)
+                    .output().unwrap();
+                assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+                let data: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+                let stream = &data["streams"][0];
+                assert_eq!(stream["codec_name"], codec);
+                assert_eq!(stream["width"], 32);
+                assert_eq!(stream["height"], 32);
+                assert_eq!(stream["disposition"]["attached_pic"], 1);
+            }
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires FFmpeg and ffprobe with standard codecs"]
     async fn preserves_flac_lyrics_and_embeds_mp4_subtitles() {
         let dir = tempfile::tempdir().unwrap();

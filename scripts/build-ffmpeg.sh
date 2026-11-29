@@ -40,11 +40,11 @@ FFMPEG_FLAGS=(
     --disable-ffplay --disable-ffprobe --enable-ffmpeg
     --enable-small
     --enable-protocol=file,pipe
-    --enable-demuxer=mov,srt,flac,aac,mp3,wav,ac3,eac3
+    --enable-demuxer=mov,srt,flac,aac,mp3,wav,ac3,eac3,image2
     --enable-muxer=mp4,mov,ipod,flac,null
-    --enable-decoder=alac,aac,aac_latm,flac,mp3,mp3float,ac3,eac3,opus,vorbis,h264,srt,subrip,movtext,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le
+    --enable-decoder=alac,aac,aac_latm,flac,mp3,mp3float,ac3,eac3,opus,vorbis,h264,mjpeg,png,srt,subrip,movtext,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le
     --enable-encoder=flac,aac,movtext,pcm_s16le,pcm_s24le
-    --enable-parser=aac,aac_latm,ac3,flac,mpegaudio,h264,hevc,opus,vorbis
+    --enable-parser=aac,aac_latm,ac3,flac,mpegaudio,h264,hevc,mjpeg,png,opus,vorbis
     --enable-bsf=aac_adtstoasc,extract_extradata,null
     --enable-filter=abuffer,abuffersink,buffer,buffersink,aformat,aresample,anull,null,format,scale
 )

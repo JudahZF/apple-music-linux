@@ -401,7 +401,8 @@ pub(crate) async fn artwork_to_temp(
     let art = download_artwork(http, cancel, &meta.artwork_url, size)
         .await
         .ok()?;
-    let p = crate::ffmpeg::with_suffix(beside, ".art.jpg");
+    let suffix = if art.png { ".art.png" } else { ".art.jpg" };
+    let p = crate::ffmpeg::with_suffix(beside, suffix);
     tokio::fs::write(&p, &art.data).await.ok()?;
     Some(p)
 }
