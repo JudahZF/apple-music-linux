@@ -193,7 +193,7 @@ enum Msg {
 /// Results of spawned work.
 enum Internal {
     Opened { generation: u64, result: Result<OpenedSession, OpenError> },
-    Reload { generation: u64, from_ms: u64 },
+    Reload { generation: u64 },
     AdvanceAfterFailure { generation: u64 },
     PrewarmOpened { uid: u64, mode: OpenMode, result: Result<OpenedSession, OpenError> },
     PrewarmRetry { uid: u64 },
@@ -211,7 +211,7 @@ struct Track {
     mode: OpenMode,
     /// The first open asked for lossless.
     wanted_lossless: bool,
-    /// The lossless open failed and this track was reopened as AAC.
+    /// The lossless stream failed and this track was reopened as AAC.
     fell_back: bool,
     cancel: CancellationToken,
     session: Option<OpenedSession>,
@@ -232,6 +232,7 @@ struct Track {
     started: bool,
     started_at: u64,
     end_retries: u32,
+    end_reload_pending: bool,
     /// A session-gone reload already reopened the track once.
     reopened: bool,
     /// Time spent playing (not paused), for scrobble and history.
@@ -270,6 +271,7 @@ impl Track {
             started: false,
             started_at: 0,
             end_retries: 0,
+            end_reload_pending: false,
             reopened: false,
             played: Duration::ZERO,
             last_tick: None,
@@ -928,6 +930,7 @@ impl Controller {
         let Some(t) = self.track.as_mut() else { return };
         let target = if t.duration_ms > 0 { target.min(t.duration_ms) } else { target };
         let loaded = matches!(self.status, Status::Playing | Status::Paused | Status::Loading)
+            && !t.end_reload_pending
             && t.session.is_some()
             && !t.session_lost;
         let Some((deck, _)) = t.load.filter(|_| loaded) else {
@@ -1361,7 +1364,7 @@ impl Controller {
     fn on_playing(&mut self) {
         let now_ms = self.ports.clock.now_ms();
         let Some(t) = self.track.as_mut() else { return };
-        if !t.want_playing || self.status == Status::Playing {
+        if !t.want_playing || t.end_reload_pending || self.status == Status::Playing {
             return;
         }
         t.last_tick = Some(Instant::now());
@@ -1389,19 +1392,37 @@ impl Controller {
     }
 
     async fn on_end(&mut self, kind: EndKind, source_eof: bool) {
-        let Some((deck, _)) = self.track.as_ref().and_then(|t| t.load) else { return };
+        let Some((deck, _)) = self.track.as_ref()
+            .filter(|t| t.want_playing && !t.end_reload_pending)
+            .and_then(|t| t.load)
+        else { return };
         let timing = self.ports.decks[deck.index()].timing().await;
         let t = self.track.as_mut().expect("track checked above");
         t.position_ms = t.position_ms.max(timing.position_ms.unwrap_or(0));
         t.account_played(Instant::now());
         match classify_end(t.position_ms, t.duration_ms, kind, t.end_retries, source_eof) {
+            EndAction::Retry { .. } if !source_eof && t.end_retries > 0 && t.mode.is_lossless()
+                && !t.fell_back && t.session.as_ref().is_some_and(|session| session.codec == Codec::Alac) =>
+            {
+                let at = t.position_ms;
+                t.mode = OpenMode::Aac;
+                t.fell_back = true;
+                t.end_retries = 0;
+                t.load = None;
+                t.last_tick = None;
+                info!(at, "player: lossless stream ended early again, resuming the same track in AAC");
+                self.stop_deck(deck).await;
+                self.reopen(at).await;
+            }
             EndAction::Retry { from_ms, delay } => {
                 t.end_retries += 1;
+                t.end_reload_pending = true;
+                t.start_ms = from_ms;
                 t.last_tick = None;
                 warn!(at = t.position_ms, from_ms, retry = t.end_retries, "player: false end, reloading");
                 let generation = t.generation;
                 self.set_status(Status::Loading);
-                self.spawn_after(delay, Internal::Reload { generation, from_ms });
+                self.spawn_after(delay, Internal::Reload { generation });
             }
             EndAction::Advance { short_of_reported } => {
                 if short_of_reported {
@@ -1786,8 +1807,12 @@ impl Controller {
                     Err(e) => self.open_failed(e).await,
                 }
             }
-            Internal::Reload { generation, from_ms } => {
-                if self.is_current(generation) {
+            Internal::Reload { generation } => {
+                if let Some(t) = self.track.as_mut()
+                    .filter(|t| t.generation == generation && t.end_reload_pending)
+                {
+                    t.end_reload_pending = false;
+                    let from_ms = t.start_ms;
                     self.reload(from_ms).await;
                 }
             }
