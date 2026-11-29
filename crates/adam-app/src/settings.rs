@@ -99,6 +99,8 @@ pub struct Downloads {
     pub album_template: String,
     /// `download-dir`; empty: the engine's default (`~/Music/Adam-Downloads`).
     pub folder: String,
+    /// How downloads handle a file already present at the destination.
+    pub overwrite: DownloadOverwrite,
     /// `dl-ffmpeg-enabled`: re-encode with FFmpeg.
     pub ffmpeg_enabled: bool,
     /// Retain the downloaded ALAC when conversion to FLAC succeeds.
@@ -131,6 +133,27 @@ pub struct Downloads {
     pub retry_on_fail: bool,
     /// `retry-timeout` in seconds: 15, 30, 60 or 300.
     pub retry_after_secs: u32,
+}
+
+/// The action to take when the download's file name is already taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DownloadOverwrite {
+    #[default]
+    Skip,
+    Rename,
+    Overwrite,
+}
+
+impl DownloadOverwrite {
+    pub const ALL: [Self; 3] = [Self::Skip, Self::Rename, Self::Overwrite];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Rename => "rename",
+            Self::Overwrite => "overwrite",
+        }
+    }
 }
 
 /// A filename marker for a kind of track (`[E]`, `[C]`, `[M]`).
@@ -582,6 +605,10 @@ impl Settings {
                     .unwrap_or(DEFAULT_ALBUM_TEMPLATE)
                     .to_owned(),
                 folder: saved.pref_str(DL_FOLDER).unwrap_or_default().to_owned(),
+                overwrite: DownloadOverwrite::ALL
+                    .into_iter()
+                    .find(|policy| saved.pref_str(DL_OVERWRITE) == Some(policy.as_str()))
+                    .unwrap_or_default(),
                 ffmpeg_enabled: if saved.pref(DL_FFMPEG).is_some() {
                     saved.pref_truthy(DL_FFMPEG)
                 } else {
@@ -589,7 +616,10 @@ impl Settings {
                 },
                 keep_original: saved.pref_truthy(DL_KEEP_ORIGINAL),
                 ffmpeg_path: saved.pref_str(FFMPEG_PATH).unwrap_or_default().to_owned(),
-                embed_artwork: saved.pref_on_unless_false(DL_EMBED_ART),
+                embed_artwork: saved
+                    .pref(DL_EMBED_ART)
+                    .or_else(|| saved.pref("embed-artwork"))
+                    != Some(&Value::Bool(false)),
                 motion_artwork: saved.pref_truthy(DL_MOTION_ART),
                 mv_quality: saved
                     .pref_str(DL_MV_QUALITY)
@@ -597,9 +627,13 @@ impl Settings {
                     .unwrap_or_default(),
                 artwork_size: saved
                     .pref(DL_ART_SIZE)
+                    .or_else(|| saved.pref("artwork-size"))
                     .and_then(ArtworkSize::parse)
                     .unwrap_or_default(),
-                embed_lyrics: saved.pref_on_unless_false(DL_LYRICS),
+                embed_lyrics: saved
+                    .pref(DL_LYRICS)
+                    .or_else(|| saved.pref("embed-lyrics"))
+                    != Some(&Value::Bool(false)),
                 save_lrc_sidecar: saved.pref_truthy(DL_LRC_SIDECAR),
                 lyrics_format: LyricsFormat::ALL
                     .into_iter()
@@ -665,6 +699,7 @@ impl Settings {
             (Pref(DL_TRACK), json!(d.track_template)),
             (Pref(DL_ALBUM), json!(d.album_template)),
             (Pref(DL_FOLDER), json!(d.folder)),
+            (Pref(DL_OVERWRITE), json!(d.overwrite.as_str())),
             (Pref(DL_FFMPEG), json!(d.ffmpeg_enabled)),
             (Pref(DL_KEEP_ORIGINAL), json!(d.keep_original)),
             (Pref(FFMPEG_PATH), json!(d.ffmpeg_path)),
@@ -745,6 +780,7 @@ const DL_QUALITY: &str = "dl-quality";
 const DL_TRACK: &str = "dl-filename-track";
 const DL_ALBUM: &str = "dl-dirname-album";
 const DL_FOLDER: &str = "download-dir";
+const DL_OVERWRITE: &str = "download-overwrite";
 const DL_FFMPEG: &str = "dl-ffmpeg-enabled";
 const LEGACY_FLAC: &str = "convert-to-flac";
 const DL_KEEP_ORIGINAL: &str = "keep-original";

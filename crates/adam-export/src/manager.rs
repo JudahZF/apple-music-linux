@@ -714,17 +714,15 @@ impl Inner {
             url_artist: &url_artist,
         };
         let rel = template::render(&req.filename_template, &vars);
-        let out = template::contain(&req.output_dir, &rel).ok_or(JobError::Escapes)?;
+        let final_path = template::contain(&req.output_dir, &rel).ok_or(JobError::Escapes)?;
 
-        // Early overwrite decision; the final move enforces the policy atomically.
         let policy = opts.overwrite_policy;
-        let checked = out.clone();
-        let Some(final_path) = blocking(move || Ok(fs::overwrite_path(&checked, policy))).await?
-        else {
-            self.set_output(id, &out);
+        let checked = final_path.clone();
+        if blocking(move || Ok(fs::skip_existing(&checked, policy))).await? {
+            self.set_output(id, &final_path);
             self.advance(id, Phase::Done, 100);
             return Ok(());
-        };
+        }
 
         self.advance(id, Phase::Downloading, 0);
         let tmp = self

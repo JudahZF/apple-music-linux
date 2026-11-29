@@ -366,7 +366,7 @@ impl ExportRequest {
                 lrc_format: d.lyrics_format.as_str(),
                 lrc_type: d.lyrics_kind.as_str(),
                 save_lrc_sidecar: d.save_lrc_sidecar,
-                overwrite_policy: "skip",
+                overwrite_policy: d.overwrite.as_str(),
                 convert_to_flac: d.ffmpeg_enabled,
                 ffmpeg_path: d.ffmpeg_path.clone(),
                 keep_original: d.keep_original,

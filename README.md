@@ -62,7 +62,7 @@ Earlier versions (1.5.0 and before) were an Electron app around Apple's web play
 - Save a track, an album or a playlist; music videos download as one file with sound and picture.
 - Quality, artwork size, embedded artwork and lyrics, optional synced lyrics files (LRC, TTML, SRT or WebVTT), file and folder name templates, and a folder you choose.
 - Optional conversion of lossless downloads to FLAC with FFmpeg, with the option to keep the original ALAC.
-- A Downloads page with live progress, cancel, try again and clear finished.
+- A Downloads page with live progress, cancel, try again and clear finished. Existing files can be skipped, kept alongside a numbered copy or replaced.
 
 ### Appearance
 - Light, dark or follow the system.

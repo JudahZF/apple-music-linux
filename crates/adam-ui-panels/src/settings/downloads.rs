@@ -253,6 +253,13 @@ impl SettingsPage {
             cx,
         ));
         files.extend(self.refusal_of("track-template", cx));
+        files.push(row(
+            "If a file already exists",
+            None,
+            self.c.dl_overwrite.select.clone(),
+            cx,
+        ));
+        files.extend(self.refusal_of("download-overwrite", cx));
         for kind in [MarkerKind::Explicit, MarkerKind::Clean, MarkerKind::Master] {
             files.extend(self.marker(kind, cx));
         }

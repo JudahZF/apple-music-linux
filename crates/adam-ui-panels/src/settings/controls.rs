@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adam_app::engine::types::{LyricsFormat, LyricsKind};
-use adam_app::settings::{ArtworkSize, MvDownloadQuality, Settings};
+use adam_app::settings::{ArtworkSize, DownloadOverwrite, MvDownloadQuality, Settings};
 use adam_player::model::StreamingQuality;
 use adam_ui::components::{Select, SelectEvent, Slider, SliderEvent, TextInput, TextInputEvent};
 use gpui::{AppContext as _, Context, Entity, SharedString, Subscription};
@@ -207,6 +207,7 @@ pub struct Controls {
     pub dl_artwork: Choice<ArtworkSize>,
     pub lyrics_format: Choice<LyricsFormat>,
     pub lyrics_kind: Choice<LyricsKind>,
+    pub dl_overwrite: Choice<DownloadOverwrite>,
     pub retry_delay: Choice<u32>,
     pub ttl: Choice<u32>,
     pub zoom: Choice<u32>,
@@ -344,6 +345,26 @@ impl Controls {
                 d.lyrics_kind,
                 |p, kind, cx| {
                     p.write("lyrics-kind", |s| s.downloads.lyrics_kind = kind, cx);
+                },
+                subs,
+                cx,
+            ),
+            dl_overwrite: Choice::new(
+                "If a file already exists",
+                DownloadOverwrite::ALL
+                    .into_iter()
+                    .map(|policy| {
+                        let label = match policy {
+                            DownloadOverwrite::Skip => "Skip download",
+                            DownloadOverwrite::Rename => "Keep both files",
+                            DownloadOverwrite::Overwrite => "Replace existing file",
+                        };
+                        (policy, label.into())
+                    })
+                    .collect(),
+                d.overwrite,
+                |p, policy, cx| {
+                    p.write("download-overwrite", |s| s.downloads.overwrite = policy, cx);
                 },
                 subs,
                 cx,
@@ -540,6 +561,7 @@ impl SettingsPage {
         c.dl_artwork.show(s.downloads.artwork_size, cx);
         c.lyrics_format.show(s.downloads.lyrics_format, cx);
         c.lyrics_kind.show(s.downloads.lyrics_kind, cx);
+        c.dl_overwrite.show(s.downloads.overwrite, cx);
         c.retry_delay.show(s.downloads.retry_after_secs, cx);
         c.ttl.show(s.storage.song_cache_ttl_days.unwrap_or(0), cx);
         c.zoom.show(zoom_percent(s.appearance.zoom), cx);

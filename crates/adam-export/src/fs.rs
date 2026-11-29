@@ -145,23 +145,9 @@ fn numbered(base: &str, n: usize, ext: &str) -> String {
     format!("{base} ({n}){ext}")
 }
 
-/// The early overwrite decision, before downloading: `None` means skip (the file exists and the
-/// policy keeps it), otherwise the path to download for. The final move re-checks atomically.
-pub(crate) fn overwrite_path(p: &str, policy: OverwritePolicy) -> Option<String> {
-    if !file_exists(Path::new(p)) {
-        return Some(p.to_owned());
-    }
-    match policy {
-        OverwritePolicy::Overwrite => Some(p.to_owned()),
-        OverwritePolicy::Rename => {
-            let ext = path::ext(p);
-            let base = &p[..p.len() - ext.len()];
-            (1..)
-                .map(|i| numbered(base, i, ext))
-                .find(|c| !file_exists(Path::new(c)))
-        }
-        OverwritePolicy::Skip => None,
-    }
+/// Allows an early exit for Skip; the final move chooses and claims any numbered name.
+pub(crate) fn skip_existing(p: &str, policy: OverwritePolicy) -> bool {
+    policy == OverwritePolicy::Skip && file_exists(Path::new(p))
 }
 
 /// How many `name (N).ext` candidates the rename policy tries.
@@ -346,6 +332,8 @@ mod tests {
     fn rename_picks_free_name() {
         let dir = tempfile::tempdir().unwrap();
         let dest = write(dir.path(), "a.m4a", "one");
+        assert!(!skip_existing(&s(&dest), OverwritePolicy::Rename));
+        // Another download used the first numbered name after the early check.
         write(dir.path(), "a (1).m4a", "two");
         let tmp = write(dir.path(), ".tmp", "three");
         let got =
@@ -446,18 +434,14 @@ mod tests {
     }
 
     #[test]
-    fn overwrite_path_policies() {
+    fn skip_is_the_only_policy_that_exits_before_the_final_move() {
         let dir = tempfile::tempdir().unwrap();
         let missing = s(&dir.path().join("missing.m4a"));
-        assert_eq!(overwrite_path(&missing, OverwritePolicy::Skip), Some(missing));
+        assert!(!skip_existing(&missing, OverwritePolicy::Skip));
         let existing = s(&write(dir.path(), "a.m4a", ""));
-        assert_eq!(overwrite_path(&existing, OverwritePolicy::Skip), None);
-        assert_eq!(
-            overwrite_path(&existing, OverwritePolicy::Overwrite).as_deref(),
-            Some(existing.as_str())
-        );
-        let renamed = overwrite_path(&existing, OverwritePolicy::Rename).unwrap();
-        assert_eq!(path::base(&renamed), "a (1).m4a");
+        assert!(skip_existing(&existing, OverwritePolicy::Skip));
+        assert!(!skip_existing(&existing, OverwritePolicy::Overwrite));
+        assert!(!skip_existing(&existing, OverwritePolicy::Rename));
     }
 
     #[test]
