@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use adam_ampapi::Api;
 use adam_ampapi::api::{ResourceRef, ResourceType};
+use adam_player::model::Event as PlayerEvent;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
@@ -342,6 +343,9 @@ async fn follow(weak: std::sync::Weak<Inner>, mut events: broadcast::Receiver<En
             Ok(EngineEvent::Snapshot(s)) => {
                 me.0.lossless.send_replace(s.capabilities.lossless);
                 me.refetch().await;
+            }
+            Ok(EngineEvent::Player(PlayerEvent::State(s))) => {
+                me.0.lossless.send_replace(s.capabilities.lossless_ready);
             }
             Ok(EngineEvent::Export(p)) => {
                 let known = me.0.list.send_if_modified(|l| l.progress(p));

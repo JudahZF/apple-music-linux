@@ -301,6 +301,18 @@ async fn the_download_list_follows_export_events_and_actions() {
     assert!(sent.get("token").is_none() && sent.get("mutToken").is_none(), "no tokens in the request");
     assert!(downloads.list().borrow().jobs.iter().any(|j| j.job_id == "c"));
 
+    // FairPlay finishes warming up after the initial engine snapshot.
+    let mut ready = PlayerState::default();
+    ready.capabilities.lossless_ready = true;
+    ready.capabilities.signed_in = true;
+    tx.send(EngineEvent::Player(PlayerEvent::State(Box::new(ready)))).unwrap();
+    tx.send(progress("b", "downloading", 75)).unwrap();
+    until(&mut list, "the readiness event was processed", |l| l.jobs.iter().any(|j| j.job_id == "b" && j.percent == 75)).await;
+    downloads.download(DownloadTarget::Item(&item)).await.unwrap();
+    let confirmed: Value = e.requests("/api/v1/export").await.iter()
+        .rfind(|r| r.method.as_str() == "POST").unwrap().body_json().unwrap();
+    assert_eq!(confirmed["capabilities"]["lossless"], true);
+
     let retried = downloads.retry("a").await.unwrap();
     assert_eq!(retried.job_id, "d");
     let catalog_only = ResourceRef::new(ResourceType::Stations, "ra.1");
