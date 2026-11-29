@@ -117,6 +117,8 @@ pub struct Downloads {
     pub artwork_size: ArtworkSize,
     /// `dl-lyrics`.
     pub embed_lyrics: bool,
+    /// Embed timed subtitles in downloaded music videos.
+    pub video_subtitles: bool,
     /// `save-lrc-sidecar`: write synced lyrics as a separate file.
     pub save_lrc_sidecar: bool,
     pub lyrics_format: LyricsFormat,
@@ -513,7 +515,7 @@ fn crossfade_key(m: CrossfadeMode) -> &'static str {
 }
 
 const DEFAULT_TRACK_TEMPLATE: &str = "{track_number:02d} - {title}";
-const DEFAULT_ALBUM_TEMPLATE: &str = "{album_artist}/{year} - {album}";
+pub(crate) const DEFAULT_ALBUM_TEMPLATE: &str = "{album_artist}/{year} - {album}";
 const RETRY_AFTER_SECS: [u32; 4] = [15, 30, 60, 300];
 
 impl Settings {
@@ -634,6 +636,10 @@ impl Settings {
                     .pref(DL_LYRICS)
                     .or_else(|| saved.pref("embed-lyrics"))
                     != Some(&Value::Bool(false)),
+                video_subtitles: saved
+                    .pref(DL_VIDEO_SUBTITLES)
+                    .or_else(|| saved.pref("embed-lyrics"))
+                    != Some(&Value::Bool(false)),
                 save_lrc_sidecar: saved.pref_truthy(DL_LRC_SIDECAR),
                 lyrics_format: LyricsFormat::ALL
                     .into_iter()
@@ -708,6 +714,7 @@ impl Settings {
             (Pref(DL_MV_QUALITY), json!(d.mv_quality.key())),
             (Pref(DL_ART_SIZE), json!(d.artwork_size.pixels().to_string())),
             (Pref(DL_LYRICS), json!(d.embed_lyrics)),
+            (Pref(DL_VIDEO_SUBTITLES), json!(d.video_subtitles)),
             (Pref(DL_LRC_SIDECAR), json!(d.save_lrc_sidecar)),
             (Pref(DL_LYRICS_FORMAT), json!(d.lyrics_format.as_str())),
             (Pref(DL_LYRICS_KIND), json!(d.lyrics_kind.as_str())),
@@ -790,6 +797,7 @@ const DL_MOTION_ART: &str = "dl-motion-art";
 const DL_MV_QUALITY: &str = "dl-mv-quality";
 const DL_ART_SIZE: &str = "dl-artwork-size";
 const DL_LYRICS: &str = "dl-lyrics";
+const DL_VIDEO_SUBTITLES: &str = "dl-video-subtitles";
 const DL_LRC_SIDECAR: &str = "save-lrc-sidecar";
 const DL_LYRICS_FORMAT: &str = "lyrics-format";
 const DL_LYRICS_KIND: &str = "lyrics-type";

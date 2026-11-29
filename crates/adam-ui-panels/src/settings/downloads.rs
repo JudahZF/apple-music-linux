@@ -162,6 +162,17 @@ impl SettingsPage {
             cx,
         ));
         quality.extend(self.refusal_of("dl-mv", cx));
+        quality.push(
+            self.toggle(
+                "video-subtitles",
+                "Embed music-video subtitles",
+                d.video_subtitles,
+                |s, on| s.downloads.video_subtitles = on,
+                cx,
+            )
+            .into_any_element(),
+        );
+        quality.extend(self.refusal_of("video-subtitles", cx));
 
         let mut artwork = vec![
             self.toggle(

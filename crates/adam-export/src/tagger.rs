@@ -40,6 +40,9 @@ pub(crate) struct TrackMeta {
     /// Apple CDN template URL with `{w}` and `{h}`.
     pub artwork_url: String,
     pub has_lyrics: bool,
+    /// Lyrics selected for embedding, also used when converting to FLAC.
+    pub lyrics: String,
+    pub lyrics_song_id: String,
 }
 
 /// Why tagging failed. Tagging failures are logged, never fatal to an export.

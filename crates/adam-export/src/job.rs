@@ -121,6 +121,10 @@ pub struct ExportOptions {
     /// Fetch lyrics and embed them.
     #[serde(alias = "EmbedLyrics")]
     pub embed_lyrics: bool,
+    /// When absent, video downloads follow the old embedLyrics switch.
+    pub video_subtitles: Option<bool>,
+    /// Older clients used album metadata. Native clients send their playlist preference.
+    pub use_song_info_for_playlist: Option<bool>,
     /// `"lrc"` (default), `"ttml"`, `"srt"` or `"vtt"`; also the sidecar extension.
     #[serde(alias = "LrcFormat", deserialize_with = "lyrics_format")]
     pub lrc_format: LyricsFormat,
@@ -153,12 +157,20 @@ pub struct ExportOptions {
     pub master_choice: String,
 }
 
+impl ExportOptions {
+    pub(crate) fn embed_video_subtitles(&self) -> bool {
+        self.video_subtitles.unwrap_or(self.embed_lyrics)
+    }
+}
+
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             embed_artwork: false,
             artwork_size: 0,
             embed_lyrics: false,
+            video_subtitles: None,
+            use_song_info_for_playlist: None,
             lrc_format: LyricsFormat::Lrc,
             lrc_type: String::new(),
             save_lrc_sidecar: false,
@@ -228,6 +240,16 @@ pub struct ExportRequest {
     /// it.
     #[serde(alias = "Priority")]
     pub priority: i32,
+    /// Assigned by the playlist expansion and kept when a failed track is retried.
+    #[serde(skip)]
+    pub(crate) playlist_track: Option<PlaylistTrack>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaylistTrack {
+    pub(crate) name: String,
+    pub(crate) number: u32,
+    pub(crate) total: u32,
 }
 
 impl ExportRequest {

@@ -125,6 +125,18 @@ fn manager_with(provider: Arc<FakeProvider>, opts: Options) -> (Manager, Arc<ada
     (Manager::new(Arc::clone(&pm), reqwest::Client::new(), opts), pm)
 }
 
+#[test]
+fn playlist_metadata_is_opt_in_for_legacy_clients_and_keeps_the_real_position() {
+    let mut request = ExportRequest::default();
+    assert!(playlist_track(&request, "Example Mix", 3, 8).is_none());
+    request.options.use_song_info_for_playlist = Some(false);
+    let track = playlist_track(&request, "Example Mix", 3, 8).unwrap();
+    assert_eq!((track.name.as_str(), track.number, track.total), ("Example Mix", 4, 8));
+    assert!(playlist_track(&request, "", 3, 8).is_none());
+    request.options.use_song_info_for_playlist = Some(true);
+    assert!(playlist_track(&request, "Example Mix", 3, 8).is_none());
+}
+
 fn manager() -> Manager {
     manager_with(Arc::default(), Options::default()).0
 }

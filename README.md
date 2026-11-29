@@ -61,7 +61,9 @@ Earlier versions (1.5.0 and before) were an Electron app around Apple's web play
 ### Downloads
 - Save a track, an album or a playlist; music videos download as one file with sound and picture.
 - Quality, artwork size, embedded artwork and lyrics, optional synced lyrics files (LRC, TTML, SRT or WebVTT), file and folder name templates, and a folder you choose.
-- Optional conversion of lossless downloads to FLAC with FFmpeg, with the option to keep the original ALAC.
+- Optional conversion of lossless downloads to FLAC with FFmpeg, with embedded lyrics and the option to keep the original ALAC.
+- Playlist downloads can use the playlist name and track order or the original album metadata.
+- Downloaded music videos can include subtitles when timed lyrics are available.
 - A Downloads page with live progress, cancel, try again and clear finished. Existing files can be skipped, kept alongside a numbered copy or replaced.
 
 ### Appearance
@@ -87,7 +89,6 @@ These existed in the Electron app, or are planned, and the Rust app does not hav
 - **Windows.** The Rust app has no Windows build or installer. Linux only.
 - **Crossfade** and **Sound Check**: the settings are shown but switched off ("Coming in a later version").
 - **Custom CSS themes**: dropped. Theme presets and your own colours replace them.
-- **Music-video subtitles.**
 - **Animated artwork** and **timed lyrics** in downloads: the settings are saved, downloads do not use them yet.
 - **Gapless playback**: the next track starts after about 0.1 s of silence.
 - **Dolby Atmos**, **AutoEQ** and **Cavern** binaural rendering: the code exists (`crates/adam-dsp`), playback does not use it yet.

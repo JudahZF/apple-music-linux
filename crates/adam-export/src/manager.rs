@@ -29,7 +29,7 @@ use crate::cache::{AudioCache, audio_qualifier};
 use crate::ffmpeg::{self, with_suffix};
 use crate::fs::{self, Confinement, MAX_RENAME_ATTEMPTS, OutputDirError};
 use crate::job::{
-    ExportCapabilities, ExportEvent, ExportJob, ExportRequest, Phase, Source, lyrics_ext, now,
+    ExportCapabilities, ExportEvent, ExportJob, ExportRequest, Phase, PlaylistTrack, Source, lyrics_ext, now,
 };
 use crate::tagger::{self, DEFAULT_ARTWORK_SIZE, TrackMeta};
 use crate::template::{self, TemplateVars};
@@ -361,6 +361,7 @@ struct Resolved {
     record_label: String,
     upc: String,
     has_lyrics: bool,
+    lyrics_song_id: String,
     mastered: bool,
 }
 
@@ -648,7 +649,7 @@ impl Inner {
         if req.capabilities.playlist {
             return self.expand_playlist(item, sf, lang).await;
         }
-        let ra = if req.capabilities.video {
+        let mut ra = if req.capabilities.video {
             self.resolve_video(item, sf, lang).await?
         } else {
             match self.resolve_song(item, sf, lang).await? {
@@ -656,6 +657,14 @@ impl Inner {
                 None => return Ok(()), // an album, expanded into its tracks
             }
         };
+
+        if let Some(track) = &req.playlist_track {
+            ra.album.clone_from(&track.name);
+            ra.track_number = track.number;
+            ra.track_total = track.total;
+            ra.disc_number = 1;
+            ra.upc.clear();
+        }
 
         let (codec, ext) = codec_ext(req.capabilities, req.options.convert_to_flac);
         self.update(id, |j| {
@@ -682,6 +691,8 @@ impl Inner {
             content_rating: ra.content_rating.clone(),
             artwork_url: ra.artwork_url.clone(),
             has_lyrics: ra.has_lyrics,
+            lyrics: String::new(),
+            lyrics_song_id: ra.lyrics_song_id,
         };
 
         // {tag}: the content-rating marker, then the Apple Digital Master marker.
@@ -775,7 +786,9 @@ impl Inner {
             duration_ms: a.duration_in_millis,
             track_number: a.track_number,
             disc_number: a.disc_number,
-            has_lyrics: req.options.embed_lyrics || req.options.save_lrc_sidecar,
+            has_lyrics: req.options.embed_video_subtitles()
+                || req.options.save_lrc_sidecar,
+            lyrics_song_id: mv.lyrics_song_id().unwrap_or_default().to_owned(),
             ..Resolved::default()
         };
         if let Some(album) = mv.relationships.albums.data.first() {
@@ -862,7 +875,7 @@ impl Inner {
                 "music-videos" => true,
                 _ => continue,
             };
-            self.enqueue_track(req, &track.id, video);
+            self.enqueue_track(req, &track.id, video, None);
         }
         self.remove(&item.id);
         true
@@ -881,9 +894,19 @@ impl Inner {
                     id: id(),
                     cause: Cause::of(e),
                 })?;
-            for track in &tracks {
+            let name = if req.options.use_song_info_for_playlist == Some(false) {
+                self.catalog.library_playlist_name(cancel, &req.asset_id, lang, &req.token, &req.mut_token)
+                    .await
+                    .unwrap_or_else(|_| req.hint_title.clone())
+            } else {
+                String::new()
+            };
+            for (index, track) in tracks.iter().enumerate() {
                 if let Some(catalog_id) = track.attributes.play_params.stream_catalog_id() {
-                    self.enqueue_track(req, catalog_id, track.r#type == "library-music-videos");
+                    self.enqueue_track(
+                        req, catalog_id, track.r#type == "library-music-videos",
+                        playlist_track(req, &name, index, tracks.len()),
+                    );
                 }
             }
         } else {
@@ -895,22 +918,25 @@ impl Inner {
                     id: id(),
                     cause: Cause::of(e),
                 })?;
-            let tracks = resp
+            let playlist = resp
                 .data
                 .first()
-                .map(|p| &p.relationships.tracks.data[..])
-                .filter(|t| !t.is_empty())
+                .filter(|p| !p.relationships.tracks.data.is_empty())
                 .ok_or_else(|| JobError::Playlist {
                     id: id(),
                     cause: Cause::default(),
                 })?;
-            for track in tracks {
+            let tracks = &playlist.relationships.tracks.data;
+            for (index, track) in tracks.iter().enumerate() {
                 let video = match track.r#type.as_str() {
                     "songs" => false,
                     "music-videos" => true,
                     _ => continue,
                 };
-                self.enqueue_track(req, &track.id, video);
+                self.enqueue_track(
+                    req, &track.id, video,
+                    playlist_track(req, &playlist.attributes.name, index, tracks.len()),
+                );
             }
         }
         self.remove(&item.id);
@@ -919,12 +945,16 @@ impl Inner {
 
     /// Queues one track of an expanded collection with the collection's request (credentials
     /// and priority included).
-    fn enqueue_track(&self, collection: &ExportRequest, asset_id: &str, video: bool) {
+    fn enqueue_track(
+        &self, collection: &ExportRequest, asset_id: &str, video: bool,
+        playlist_track: Option<PlaylistTrack>,
+    ) {
         let mut req = collection.clone();
         asset_id.clone_into(&mut req.asset_id);
         req.capabilities.playlist = false;
         req.capabilities.library_playlist = false;
         req.capabilities.video |= video;
+        req.playlist_track = playlist_track;
         if let Err(e) = self.enqueue(req) {
             warn!(asset_id, "export: could not queue a collection track: {e}");
         }
@@ -1143,7 +1173,7 @@ impl Inner {
     async fn post_process(
         &self,
         item: &WorkItem,
-        meta: TrackMeta,
+        mut meta: TrackMeta,
         tmp: PathBuf,
         final_path: String,
     ) -> Result<(), JobError> {
@@ -1155,9 +1185,14 @@ impl Inner {
         self.advance(id, Phase::Tagging, 80);
 
         let mut lyrics = String::new();
-        if (opts.embed_lyrics || opts.save_lrc_sidecar) && meta.has_lyrics {
+        let embed = if req.capabilities.video {
+            opts.embed_video_subtitles()
+        } else {
+            opts.embed_lyrics
+        };
+        if (embed || opts.save_lrc_sidecar) && meta.has_lyrics {
             lyrics = if req.capabilities.video {
-                self.music_video_lyrics(item, sf, lang, &tmp).await
+                self.music_video_lyrics(item, sf, lang, &tmp, &meta.lyrics_song_id).await
             } else {
                 let lr = LyricsRequest {
                     storefront: sf,
@@ -1181,10 +1216,12 @@ impl Inner {
             } else {
                 None
             };
+            if embed {
+                meta.lyrics.clone_from(&lyrics);
+            }
             let (path, meta) = (tmp.clone(), meta.clone());
-            let embedded_lyrics = if opts.embed_lyrics { lyrics.clone() } else { String::new() };
             let tagged = tokio::task::spawn_blocking(move || {
-                tagger::tag_file(&path, &meta, artwork, &embedded_lyrics)
+                tagger::tag_file(&path, &meta, artwork, &meta.lyrics)
             })
             .await;
             match tagged {
@@ -1237,12 +1274,14 @@ impl Inner {
 
     /// Fetches a music video's TTML lyrics, embeds them as subtitles if requested and possible, and
     /// returns them in the requested format (empty when there are none).
-    async fn music_video_lyrics(&self, item: &WorkItem, sf: &str, lang: &str, tmp: &Path) -> String {
+    async fn music_video_lyrics(
+        &self, item: &WorkItem, sf: &str, lang: &str, tmp: &Path, song_id: &str,
+    ) -> String {
         let (req, cancel) = (&item.req, &item.cancel);
         let opts = &req.options;
         let lr = LyricsRequest {
             storefront: sf,
-            song_id: &req.asset_id,
+            song_id: or(song_id, &req.asset_id),
             kind: &opts.lrc_type,
             language: lang,
             format: LyricsFormat::Ttml,
@@ -1254,7 +1293,7 @@ impl Inner {
             _ => return String::new(),
         };
         let srt = ttml_to_srt(&ttml).unwrap_or_default();
-        if opts.embed_lyrics && !srt.is_empty() {
+        if opts.embed_video_subtitles() && !srt.is_empty() {
             let srt_path = with_suffix(tmp, ".srt");
             if tokio::fs::write(&srt_path, &srt).await.is_ok() {
                 if let Err(e) = ffmpeg::add_subtitle_track(cancel, &opts.ffmpeg_path, tmp, &srt_path).await {
@@ -1353,6 +1392,19 @@ impl Inner {
             }
         }
     }
+}
+
+fn playlist_track(
+    request: &ExportRequest, name: &str, index: usize, total: usize,
+) -> Option<PlaylistTrack> {
+    if request.options.use_song_info_for_playlist != Some(false) || name.trim().is_empty() {
+        return None;
+    }
+    Some(PlaylistTrack {
+        name: name.to_owned(),
+        number: u32::try_from(index + 1).ok()?,
+        total: u32::try_from(total).ok()?,
+    })
 }
 
 /// Closes a file after any write still in flight has finished, so it can be removed at once

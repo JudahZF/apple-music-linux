@@ -4,7 +4,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::album::Album;
-use crate::types::Page;
+use crate::types::{Page, Resource};
 use crate::{Client, Error};
 
 /// A catalog playlist. The Go engine decoded playlists into the album shape, and the
@@ -56,7 +56,37 @@ struct LibraryTrackPage {
     next: String,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PlaylistName {
+    name: String,
+}
+
 impl Client {
+    /// Fetches a library playlist name without downloading any track pages.
+    pub async fn library_playlist_name(
+        &self,
+        cancel: &CancellationToken,
+        id: &str,
+        language: &str,
+        token: &str,
+        media_user_token: &str,
+    ) -> Result<String, Error> {
+        if media_user_token.is_empty() {
+            return Err(Error::MissingUserToken);
+        }
+        let token = self.bearer(token).await?;
+        let request = self
+            .api_get(format!("{}/v1/me/library/playlists/{id}", self.amp_base), &token)
+            .header("Media-User-Token", media_user_token)
+            .query(&[("l", language)]);
+        let response: Page<Resource<PlaylistName>> = self.get_json(cancel, request).await?;
+        response.data.into_iter().next()
+            .map(|playlist| playlist.attributes.name)
+            .filter(|name| !name.is_empty())
+            .ok_or(Error::Empty("library playlist name"))
+    }
+
     /// Fetches a catalog playlist (Apple-curated or user-shared) with every track page.
     ///
     /// A failed later page keeps the tracks fetched so far: a partial playlist rather
@@ -194,6 +224,25 @@ mod tests {
 
     fn client(server: &MockServer) -> Client {
         Client::with_base_urls(reqwest::Client::new(), server.uri(), server.uri())
+    }
+
+    #[tokio::test]
+    async fn reads_the_library_playlist_name_with_the_user_session() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/me/library/playlists/p.1"))
+            .and(header("media-user-token", "mut"))
+            .and(query_param("l", "en-US"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Example Mix"}}]}"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let name = client(&server)
+            .library_playlist_name(&CancellationToken::new(), "p.1", "en-US", "tok", "mut")
+            .await
+            .unwrap();
+        assert_eq!(name, "Example Mix");
     }
 
     #[tokio::test]

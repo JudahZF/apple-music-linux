@@ -50,10 +50,15 @@ fn metadata_args(meta: &TrackMeta) -> Vec<OsString> {
         ("isrc", sanitize_meta(&meta.isrc)),
         ("barcode", sanitize_meta(&meta.upc)),
     ];
-    tags.into_iter()
+    let mut args: Vec<_> = tags.into_iter()
         .filter(|(_, v)| !v.is_empty())
         .flat_map(|(k, v)| ["-metadata".into(), format!("{k}={v}").into()])
-        .collect()
+        .collect();
+    // Leave room for the argument prefix and OS limits; large lyrics can still be saved as a sidecar.
+    if !meta.lyrics.is_empty() && meta.lyrics.len() <= 16 * 1024 {
+        args.extend(["-metadata".into(), format!("LYRICS={}", meta.lyrics.replace('\0', "")).into()]);
+    }
+    args
 }
 
 async fn ffmpeg(
@@ -288,5 +293,71 @@ mod tests {
     #[test]
     fn sout_escaping() {
         assert_eq!(escape_sout("/a:b}c#d"), r"/a\:b\}c\#d");
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe with standard codecs"]
+    async fn preserves_flac_lyrics_and_embeds_mp4_subtitles() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg_bin = std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
+        let run = |mut command: Command| {
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        let probe = |path: &Path, arguments: &[&str]| -> serde_json::Value {
+            let output = Command::new("ffprobe")
+                .args(["-v", "error", "-print_format", "json"])
+                .args(arguments)
+                .arg(path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let cancel = CancellationToken::new();
+
+        let alac = dir.path().join("source.m4a");
+        let flac = dir.path().join("out.flac");
+        let mut command = Command::new("ffmpeg");
+        command.args([
+            "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=1", "-c:a", "alac",
+        ]).arg(&alac);
+        run(command);
+        let lyrics = "[00:00.00]First line\n[00:00.50]Second line";
+        let metadata = TrackMeta { lyrics: lyrics.to_owned(), ..TrackMeta::default() };
+        convert_to_flac(&cancel, &ffmpeg_bin, &alac, None, &flac, &metadata).await.unwrap();
+        let tags = probe(&flac, &["-show_entries", "format_tags"]);
+        assert_eq!(tags["format"]["tags"]["LYRICS"], lyrics);
+        let tagged_flac = dir.path().join("tagged.flac");
+        tag_flac(&cancel, &ffmpeg_bin, &flac, None, &tagged_flac, &metadata).await.unwrap();
+        let tags = probe(&tagged_flac, &["-show_entries", "format_tags"]);
+        assert_eq!(tags["format"]["tags"]["LYRICS"], lyrics);
+
+        let video = dir.path().join("clip.mp4");
+        let subtitles = dir.path().join("clip.srt");
+        let mut command = Command::new("ffmpeg");
+        command.args([
+            "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=size=32x32:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-c:v", "mpeg4", "-c:a", "aac",
+        ]).arg(&video);
+        run(command);
+        let ttml = r#"<tt><body><div><p begin="0.1s" end="0.8s">Test subtitle</p></div></body></tt>"#;
+        let srt = adam_ampapi::lyrics::ttml_to_srt(ttml).unwrap();
+        assert!(srt.contains("Test subtitle"));
+        std::fs::write(&subtitles, srt).unwrap();
+        add_subtitle_track(&cancel, &ffmpeg_bin, &video, &subtitles).await.unwrap();
+        let data = probe(&video, &["-show_entries", "stream=codec_name,codec_type"]);
+        let codecs: Vec<_> = data["streams"].as_array().unwrap().iter()
+            .map(|stream| stream["codec_name"].as_str().unwrap()).collect();
+        assert_eq!(codecs, ["mpeg4", "aac", "mov_text"]);
     }
 }

@@ -492,12 +492,28 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     assert!(!p.crossfade.stations && p.crossfade.keep_albums_gapless);
     assert!(p.sound_check && !p.resume_on_launch && p.report_plays);
     assert_eq!(p.mv_max_height, 1080, "the default when none was chosen");
+    let playlist = adam_ampapi::api::ResourceRef::new(adam_ampapi::api::ResourceType::Playlists, "pl.1");
+    let request_playlist = |settings: &_| {
+        adam_app::downloads::request(
+            adam_app::downloads::DownloadTarget::Item(&playlist), settings, false,
+        )
+        .unwrap()
+    };
+    let playlist_export = request_playlist(&s);
+    assert_eq!(playlist_export.options.use_song_info_for_playlist, Some(false));
+    assert_eq!(playlist_export.filename_template, "{album}/{track_number:02d} - {title}");
+    let mut keep_album = s.clone();
+    keep_album.library.use_song_info_for_playlist = true;
+    let album_export = request_playlist(&keep_album);
+    assert_eq!(album_export.options.use_song_info_for_playlist, Some(true));
+    assert!(album_export.filename_template.starts_with("{album_artist}/"));
     let d = &s.downloads;
     let export = serde_json::to_value(ExportRequest::new("42", ExportKind::Song, d, false)).unwrap();
     assert_eq!(export["options"]["saveLrcSidecar"], true);
     assert_eq!(export["options"]["overwritePolicy"], "rename");
     assert_eq!(export["options"]["embedArtwork"], false);
     assert_eq!(export["options"]["embedLyrics"], false);
+    assert_eq!(export["options"]["videoSubtitles"], false);
     assert_eq!(export["options"]["lrcFormat"], "srt");
     assert_eq!(export["options"]["lrcType"], "syllable-lyrics");
     assert_eq!(export["options"]["convertToFlac"], true);
@@ -521,6 +537,7 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
             s.downloads.save_lrc_sidecar = false;
             s.downloads.ffmpeg_enabled = false;
             s.downloads.keep_original = false;
+            s.downloads.video_subtitles = true;
             s.downloads.overwrite = DownloadOverwrite::Skip;
         })
         .unwrap();
@@ -532,6 +549,7 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     assert_eq!(file["save-lrc-sidecar"], false);
     assert_eq!(file["dl-ffmpeg-enabled"], false);
     assert_eq!(file["keep-original"], false);
+    assert_eq!(file["dl-video-subtitles"], true);
     assert_eq!(file["download-overwrite"], "skip");
     assert_eq!(file["somethingElse"], json!({"kept": 1}), "unknown keys survive");
     assert_eq!(file["themeMode"], "accent");
