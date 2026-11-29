@@ -133,7 +133,7 @@ pub struct CbcsSource {
     dialer: Arc<dyn CbcsDialer>,
     client: reqwest::Client,
     file_url: String,
-    /// Key URIs of the fragments; see [`upstream_keys`].
+    /// Key declarations indexed by fragment, including changes after the initial key.
     keys: Vec<Option<String>>,
     segment_durations: Vec<f64>,
     /// Patched into the moov; 0 leaves it unchanged.
@@ -169,7 +169,7 @@ impl CbcsSource {
             dialer,
             client,
             file_url: media.file_url.clone(),
-            keys: upstream_keys(media),
+            keys: media.segments.iter().map(|segment| segment.key_uri.clone()).collect(),
             segment_durations: media.segments.iter().map(|s| s.duration).collect(),
             duration_ms,
             start: Start::Beginning,
@@ -631,18 +631,6 @@ impl<'a> DrmConn<'a> {
 
 // ── Keys ─────────────────────────────────────────────────────────────────────
 
-/// The key URIs of segments 0 (prefetch) and 1 (track content key) only, like
-/// zhaarey/apple-music-downloader: later EXT-X-KEY tags are ignored there, and every later
-/// fragment decrypts with the segment-1 key.
-fn upstream_keys(media: &CbcsMedia) -> Vec<Option<String>> {
-    media
-        .segments
-        .iter()
-        .take(2)
-        .map(|s| s.key_uri.clone())
-        .collect()
-}
-
 /// The key in force at fragment `i`: the last key declared at or before it.
 fn effective_key(keys: &[Option<String>], i: usize) -> Option<&str> {
     let last = i.min(keys.len().checked_sub(1)?);
@@ -673,13 +661,11 @@ async fn send_key_handshake<W: AsyncWrite + Unpin>(
     alac::send_string(conn, uri).await
 }
 
-/// The track's own content key (the first key of segments 0 and 1 that is not the shared
-/// prefetch key), to pre-warm with [`warm_cbcs_key`].
+/// The first content key following any shared prefetch key, to pre-warm with [`warm_cbcs_key`].
 pub fn first_audio_key_uri(media: &CbcsMedia) -> Option<&str> {
     media
         .segments
         .iter()
-        .take(2)
         .filter_map(|s| s.key_uri.as_deref())
         .find(|k| !is_sentinel_key(k))
 }

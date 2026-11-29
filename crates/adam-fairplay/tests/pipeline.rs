@@ -224,25 +224,30 @@ async fn seek_starts_mid_track_with_the_content_key() {
     assert!(out == data("go_seek0.mp4"), "seek-0 output differs from Go");
 }
 
-/// Upstream only uses the key tags of segments 0 and 1; a later tag must not reach FairPlay
-/// (here it is unknown to the server and would kill the stream).
 #[tokio::test]
-async fn key_tags_after_segment_one_are_ignored() {
-    let fp = FakeFairPlay::start(ADAM_ID, PREFETCH_KEY, track_keys(), None).await;
+async fn a_later_manifest_key_is_used_during_playback_and_seek() {
+    const ROTATED_KEY: &str = "skd://itunes.apple.com/p1/c99";
+    let mut keys = track_keys();
+    keys.insert(ROTATED_KEY.to_owned(), Key { key: [0x22; 16], iv: IV });
+    let fp = FakeFairPlay::start(ADAM_ID, PREFETCH_KEY, keys, None).await;
     let (url, _) = http_server(200, data("cbcs_track.mp4"), Duration::ZERO).await;
-    let m = media(
-        &url,
-        &[
-            PREFETCH_KEY,
-            CONTENT_KEY,
-            "",
-            "skd://itunes.apple.com/p1/c99",
-        ],
-    );
-    let (res, out) = run(&source(&fp, &m, 0)).await;
+    let m = media(&url, &[PREFETCH_KEY, CONTENT_KEY, ROTATED_KEY]);
+    let full = source(&fp, &m, DURATION_MS);
+
+    let (res, out) = run(&full).await;
     res.unwrap();
-    assert!(out == data("go_full.mp4"));
-    assert_eq!(fp.opened().len(), 2);
+    assert!(out == data("go_full_dur.mp4"));
+    assert_eq!(fp.opened(), [
+        format!("0 {PREFETCH_KEY}"),
+        format!("{ADAM_ID} {CONTENT_KEY}"),
+        format!("{ADAM_ID} {ROTATED_KEY}"),
+    ]);
+
+    let (src, _) = full.seekable().unwrap().source_from(2.5 * seg_dur());
+    let (res, out) = run(&*src).await;
+    res.unwrap();
+    assert!(out == data("go_seek2_dur.mp4"));
+    assert_eq!(fp.opened().last().unwrap(), &format!("{ADAM_ID} {ROTATED_KEY}"));
 }
 
 /// A key FairPlay cannot open fails the stream; ciphertext is never passed through.
