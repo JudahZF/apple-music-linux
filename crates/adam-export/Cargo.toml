@@ -13,6 +13,7 @@ workspace = true
 adam-ampapi = { path = "../adam-ampapi" }
 adam-core = { path = "../adam-core" }
 adam-diskcache = { path = "../adam-diskcache" }
+adam-hls = { path = "../adam-hls" }
 adam-playback = { path = "../adam-playback" }
 async-trait.workspace = true
 dirs = "6"

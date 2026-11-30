@@ -50,10 +50,15 @@ fn metadata_args(meta: &TrackMeta) -> Vec<OsString> {
         ("isrc", sanitize_meta(&meta.isrc)),
         ("barcode", sanitize_meta(&meta.upc)),
     ];
-    tags.into_iter()
+    let mut args: Vec<_> = tags.into_iter()
         .filter(|(_, v)| !v.is_empty())
         .flat_map(|(k, v)| ["-metadata".into(), format!("{k}={v}").into()])
-        .collect()
+        .collect();
+    // Leave room for the argument prefix and OS limits; large lyrics can still be saved as a sidecar.
+    if !meta.lyrics.is_empty() && meta.lyrics.len() <= 16 * 1024 {
+        args.extend(["-metadata".into(), format!("LYRICS={}", meta.lyrics.replace('\0', "")).into()]);
+    }
+    args
 }
 
 async fn ffmpeg(
@@ -139,6 +144,18 @@ pub(crate) async fn convert_to_flac(
     args.extend(metadata_args(meta));
     args.push("-y".into());
     args.push(dst.into());
+    ffmpeg(cancel, &bin, &args).await
+}
+
+/// Remuxes a locally assembled motion cover into a standalone silent MP4.
+pub(crate) async fn motion_cover(
+    cancel: &CancellationToken, ffmpeg_path: &str, source: &Path, destination: &Path,
+) -> Result<(), ToolError> {
+    let bin = resolve_ffmpeg(ffmpeg_path)?;
+    let mut args: Vec<OsString> = os(&["-protocol_whitelist", "file", "-i"]).collect();
+    args.push(source.into());
+    args.extend(os(&["-map", "0:v:0", "-an", "-c:v", "copy", "-movflags", "+faststart", "-f", "mp4", "-y"]));
+    args.push(destination.into());
     ffmpeg(cancel, &bin, &args).await
 }
 
@@ -288,5 +305,121 @@ mod tests {
     #[test]
     fn sout_escaping() {
         assert_eq!(escape_sout("/a:b}c#d"), r"/a\:b\}c\#d");
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe to generate and inspect cover fixtures"]
+    async fn preserves_flac_static_cover_with_bundled_ffmpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg_bin = std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
+        let cancel = CancellationToken::new();
+        let meta = TrackMeta::default();
+
+        for (extension, codec) in [("jpg", "mjpeg"), ("png", "png")] {
+            let cover = dir.path().join(format!("cover.{extension}"));
+            let source = dir.path().join(format!("source-{extension}.m4a"));
+            let generate = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=size=32x32"])
+                .args(["-frames:v", "1", "-threads:v", "1"])
+                .arg(&cover)
+                .output().unwrap();
+            assert!(generate.status.success(), "{}", String::from_utf8_lossy(&generate.stderr));
+            let generate = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-i"])
+                .arg(&cover)
+                .args(["-map", "0:a", "-map", "1:v", "-c:a", "alac", "-c:v", "copy", "-disposition:v", "attached_pic"])
+                .arg(&source)
+                .output().unwrap();
+            assert!(generate.status.success(), "{}", String::from_utf8_lossy(&generate.stderr));
+
+            for art in [None, Some(cover.as_path())] {
+                let output = dir.path().join("cover.flac");
+                convert_to_flac(&cancel, &ffmpeg_bin, &source, art, &output, &meta).await.unwrap();
+                let probe = Command::new("ffprobe")
+                    .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,width,height:stream_disposition=attached_pic", "-of", "json"])
+                    .arg(&output)
+                    .output().unwrap();
+                assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+                let data: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+                let stream = &data["streams"][0];
+                assert_eq!(stream["codec_name"], codec);
+                assert_eq!(stream["width"], 32);
+                assert_eq!(stream["height"], 32);
+                assert_eq!(stream["disposition"]["attached_pic"], 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe with standard codecs"]
+    async fn preserves_flac_lyrics_and_embeds_mp4_subtitles() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg_bin = std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
+        let run = |mut command: Command| {
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        let probe = |path: &Path, arguments: &[&str]| -> serde_json::Value {
+            let output = Command::new("ffprobe")
+                .args(["-v", "error", "-print_format", "json"])
+                .args(arguments)
+                .arg(path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let cancel = CancellationToken::new();
+
+        let alac = dir.path().join("source.m4a");
+        let flac = dir.path().join("out.flac");
+        let mut command = Command::new("ffmpeg");
+        command.args([
+            "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=1", "-c:a", "alac",
+        ]).arg(&alac);
+        run(command);
+        let lyrics = "[00:00.00]First line\n[00:00.50]Second line";
+        let metadata = TrackMeta { lyrics: lyrics.to_owned(), ..TrackMeta::default() };
+        convert_to_flac(&cancel, &ffmpeg_bin, &alac, None, &flac, &metadata).await.unwrap();
+        let tags = probe(&flac, &["-show_entries", "format_tags"]);
+        assert_eq!(tags["format"]["tags"]["LYRICS"], lyrics);
+        let tagged_flac = dir.path().join("tagged.flac");
+        tag_flac(&cancel, &ffmpeg_bin, &flac, None, &tagged_flac, &metadata).await.unwrap();
+        let tags = probe(&tagged_flac, &["-show_entries", "format_tags"]);
+        assert_eq!(tags["format"]["tags"]["LYRICS"], lyrics);
+
+        let video = dir.path().join("clip.mp4");
+        let subtitles = dir.path().join("clip.srt");
+        let mut command = Command::new("ffmpeg");
+        command.args([
+            "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=size=32x32:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-c:v", "mpeg4", "-c:a", "aac",
+        ]).arg(&video);
+        run(command);
+        let ttml = r#"<tt><body><div><p begin="0.1s" end="0.8s">Test subtitle</p></div></body></tt>"#;
+        let srt = adam_ampapi::lyrics::ttml_to_srt(ttml).unwrap();
+        assert!(srt.contains("Test subtitle"));
+        std::fs::write(&subtitles, srt).unwrap();
+        add_subtitle_track(&cancel, &ffmpeg_bin, &video, &subtitles).await.unwrap();
+        let data = probe(&video, &["-show_entries", "stream=codec_name,codec_type"]);
+        let codecs: Vec<_> = data["streams"].as_array().unwrap().iter()
+            .map(|stream| stream["codec_name"].as_str().unwrap()).collect();
+        assert_eq!(codecs, ["mpeg4", "aac", "mov_text"]);
+
+        let motion = dir.path().join("clip.motion.mp4");
+        motion_cover(&cancel, &ffmpeg_bin, &video, &motion).await.unwrap();
+        let data = probe(&motion, &["-show_entries", "stream=codec_name,codec_type"]);
+        let codecs: Vec<_> = data["streams"].as_array().unwrap().iter()
+            .map(|stream| stream["codec_name"].as_str().unwrap()).collect();
+        assert_eq!(codecs, ["mpeg4"]);
     }
 }

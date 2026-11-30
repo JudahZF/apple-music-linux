@@ -24,6 +24,7 @@ mod ffmpeg;
 mod fs;
 mod job;
 mod manager;
+mod motion_artwork;
 mod path;
 mod probe;
 mod tagger;

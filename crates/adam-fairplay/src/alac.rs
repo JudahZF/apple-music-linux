@@ -13,6 +13,7 @@
 
 use std::io;
 
+use adam_core::pipeline::AudioFormat;
 use adam_mp4::{
     Children, Container, DecryptInfo, FourCC, Fragment, Frma, InitSegment, Mp4Box, Scheme, SubSample,
     Tenc, TrackInfo, Trex, decrypt_init, is_encryption_group, read_box_async,
@@ -83,6 +84,39 @@ pub async fn read_init_segment<R: AsyncRead + Unpin>(r: &mut R) -> Result<(InitS
         }
     }
     Err(Error::NoMoov)
+}
+
+/// Reads the clear ALAC codec configuration from an encrypted audio sample entry.
+pub fn audio_format(init: &InitSegment) -> Option<AudioFormat> {
+    let entries = init.moov()?.traks().filter_map(|track| track.stsd())
+        .flat_map(|stsd| &stsd.entries);
+    for entry in entries {
+        let Mp4Box::SampleEntry(entry) = entry else { continue };
+        if entry.sinf().and_then(|sinf| sinf.first::<Frma>())
+            .is_none_or(|frma| frma.data_format != FourCC::ALAC)
+        {
+            continue;
+        }
+        if let Some(format) = entry.children.iter().find_map(|child| match child {
+            Mp4Box::Raw(raw) if raw.kind == FourCC::ALAC => parse_config(&raw.payload),
+            _ => None,
+        }) {
+            return Some(format);
+        }
+    }
+    None
+}
+
+fn parse_config(payload: &[u8]) -> Option<AudioFormat> {
+    // The FullBox header precedes the 24-byte, big-endian ALACSpecificConfig.
+    let config = payload.get(4..28)?;
+    let bit_depth = u32::from(config[5]);
+    let channels = u32::from(config[9]);
+    let sample_rate = u32::from_be_bytes(config[20..24].try_into().ok()?);
+    if config[4] != 0 || !matches!(bit_depth, 16 | 20 | 24 | 32) || channels == 0 || sample_rate == 0 {
+        return None;
+    }
+    Some(AudioFormat { sample_rate, bit_depth, channels })
 }
 
 /// Turns the encrypted sample entries into clear ones, removes the encryption sample groups
@@ -396,6 +430,43 @@ mod tests {
 
     const KEY: [u8; 16] = [0x5a; 16];
     const IV: [u8; 16] = [0xd1; 16];
+
+    #[tokio::test]
+    async fn reads_actual_resolution_from_the_encrypted_audio_description() {
+        use adam_mp4::{Moov, RawBox, SampleEntry, Stsd, Trak};
+
+        let mut cookie = vec![0; 28];
+        cookie[9] = 24;
+        cookie[13] = 2;
+        cookie[24..].copy_from_slice(&44_100_u32.to_be_bytes());
+        let entry = SampleEntry {
+            kind: FourCC::ENCA,
+            header: vec![0; 28],
+            children: vec![
+                RawBox { kind: FourCC::ALAC, payload: cookie.clone() }.into(),
+                Container::new(FourCC::SINF, vec![Frma { data_format: FourCC::ALAC }.into()]).into(),
+            ],
+            trailing: Vec::new(),
+        };
+        let stsd = Stsd { version_flags: 0, entries: vec![entry.into()] };
+        let stbl = Container::new(FourCC::STBL, vec![stsd.into()]);
+        let minf = Container::new(FourCC::MINF, vec![stbl.into()]);
+        let mdia = Container::new(FourCC::MDIA, vec![minf.into()]);
+        let trak = Trak { children: vec![mdia.into()] };
+        let mut init = InitSegment::default();
+        init.push(Moov { children: vec![trak.into()] });
+        let bytes = init.to_bytes().unwrap();
+        let (init, _) = read_init_segment(&mut bytes.as_slice()).await.unwrap();
+
+        assert_eq!(audio_format(&init), Some(AudioFormat {
+            sample_rate: 44_100,
+            bit_depth: 24,
+            channels: 2,
+        }));
+        assert_eq!(parse_config(&cookie[..27]), None);
+        cookie[13] = 0;
+        assert_eq!(parse_config(&cookie), None);
+    }
 
     /// A version 1 tenc with the crypt:skip pattern and the constant IV.
     fn tenc(crypt: u8, skip: u8) -> Tenc {

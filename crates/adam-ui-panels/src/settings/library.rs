@@ -97,7 +97,7 @@ impl SettingsPage {
                 |s, on| s.library.use_song_info_for_playlist = on,
                 cx,
             )
-            .description(super::NOT_USED_YET)
+            .description("Use the original album and track number. When off, use the playlist name and track order.")
             .into_any_element(),
         ];
         downloads.extend(self.refusal_of("songinfo", cx));

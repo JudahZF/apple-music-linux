@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use adam_ampapi::Api;
 use adam_ampapi::api::{ResourceRef, ResourceType};
+use adam_player::model::Event as PlayerEvent;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
@@ -22,7 +23,7 @@ use crate::engine::{ClientError, EngineClient, EngineEvent};
 use crate::pages::model::{Header, TrackKind, TrackRow};
 use crate::pages::{AlbumPage, LibraryAlbumPage, LibraryPlaylistPage, PlaylistPage};
 use crate::route::Route;
-use crate::settings::Settings;
+use crate::settings::{DEFAULT_ALBUM_TEMPLATE, Settings};
 
 /// What a "Download" button or menu entry exports.
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +76,17 @@ fn hints(request: &mut ExportRequest, header: &Header) {
 /// can play lossless now (the lossless account is signed in).
 pub fn request(target: DownloadTarget<'_>, settings: &Settings, lossless: bool) -> Result<ExportRequest, DownloadError> {
     let allowed = lossless && settings.playback.lossless_enabled;
-    let new = |id: &str, kind| ExportRequest::new(id, kind, &settings.downloads, allowed);
+    let new = |id: &str, kind| {
+        let mut request = ExportRequest::new(id, kind, &settings.downloads, allowed);
+        if request.capabilities.playlist {
+            let keep_album = settings.library.use_song_info_for_playlist;
+            request.options.use_song_info_for_playlist = Some(keep_album);
+            if !keep_album && settings.downloads.album_template == DEFAULT_ALBUM_TEMPLATE {
+                request.filename_template = format!("{{album}}/{}", settings.downloads.track_template);
+            }
+        }
+        request
+    };
     Ok(match target {
         DownloadTarget::Track(row) => {
             let id = row.id.catalog_id().filter(|_| row.is_playable());
@@ -332,6 +343,9 @@ async fn follow(weak: std::sync::Weak<Inner>, mut events: broadcast::Receiver<En
             Ok(EngineEvent::Snapshot(s)) => {
                 me.0.lossless.send_replace(s.capabilities.lossless);
                 me.refetch().await;
+            }
+            Ok(EngineEvent::Player(PlayerEvent::State(s))) => {
+                me.0.lossless.send_replace(s.capabilities.lossless_ready);
             }
             Ok(EngineEvent::Export(p)) => {
                 let known = me.0.list.send_if_modified(|l| l.progress(p));

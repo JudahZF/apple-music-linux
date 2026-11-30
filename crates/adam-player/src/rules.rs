@@ -127,13 +127,13 @@ pub fn choose_mode(kind: ItemKind, meta: &TrackMeta, settings: &PlayerSettings, 
     }
 }
 
-/// The badge data of a session (`showQualityBadge`): spatial wins, ALAC above 16/48 is hi-res.
+/// The badge data of a session (`showQualityBadge`): spatial wins, ALAC above 48 kHz is hi-res.
 pub fn quality_of(session: &OpenedSession, fell_back: bool) -> Quality {
     let tier = match (session.codec, session.spatial) {
         (Codec::H264, _) => QualityTier::Video,
         (_, Some(_)) => QualityTier::Spatial,
         (Codec::Atmos, None) => QualityTier::DolbyAtmos,
-        (Codec::Alac, None) if session.sample_rate > 48_000 || session.bit_depth > 16 => QualityTier::HiResLossless,
+        (Codec::Alac, None) if session.sample_rate > 48_000 => QualityTier::HiResLossless,
         (Codec::Alac, None) => QualityTier::Lossless,
         (Codec::Aac, None) => QualityTier::Aac,
     };
@@ -314,8 +314,8 @@ mod tests {
             codec, sample_rate: sr, bit_depth: bd, spatial, ..OpenedSession::test("s")
         };
         assert_eq!(quality_of(&s(Codec::Alac, 44_100, 16, None), false).tier, QualityTier::Lossless);
-        assert_eq!(quality_of(&s(Codec::Alac, 48_000, 24, None), false).tier, QualityTier::HiResLossless);
-        assert_eq!(quality_of(&s(Codec::Alac, 96_000, 16, None), false).tier, QualityTier::HiResLossless);
+        assert_eq!(quality_of(&s(Codec::Alac, 48_000, 24, None), false).tier, QualityTier::Lossless);
+        assert_eq!(quality_of(&s(Codec::Alac, 96_000, 24, None), false).tier, QualityTier::HiResLossless);
         assert_eq!(quality_of(&s(Codec::Aac, 44_100, 0, None), true).tier, QualityTier::Aac);
         assert_eq!(quality_of(&s(Codec::Alac, 48_000, 24, Some(Spatial::BinauralLossless)), false).tier, QualityTier::Spatial);
         assert_eq!(quality_of(&s(Codec::Atmos, 48_000, 0, None), false).tier, QualityTier::DolbyAtmos);

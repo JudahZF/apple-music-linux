@@ -96,6 +96,11 @@ impl StreamingEntry {
         self.wait_past(from).await.map(drop)
     }
 
+    /// Waits for the file to be committed, or returns the writer's failure.
+    pub async fn wait_until_committed(&self) -> Result<(), Error> {
+        self.wait_for_growth(u64::MAX).await
+    }
+
     async fn wait_past(&self, pos: u64) -> Result<Ready, Error> {
         let mut rx = self.0.progress.subscribe();
         // The sender lives in `Shared`, which `self` keeps alive, so this cannot fail.

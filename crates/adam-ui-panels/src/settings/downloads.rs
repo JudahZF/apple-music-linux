@@ -6,7 +6,7 @@ use adam_ui::components::Button;
 use adam_ui::theme::ActiveTheme;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, Window, div};
 
-use super::{NOT_USED_YET, SettingsPage};
+use super::SettingsPage;
 use crate::ui::{self, group, row, run};
 
 /// The engine's folder when none is set.
@@ -162,6 +162,17 @@ impl SettingsPage {
             cx,
         ));
         quality.extend(self.refusal_of("dl-mv", cx));
+        quality.push(
+            self.toggle(
+                "video-subtitles",
+                "Embed music-video subtitles",
+                d.video_subtitles,
+                |s, on| s.downloads.video_subtitles = on,
+                cx,
+            )
+            .into_any_element(),
+        );
+        quality.extend(self.refusal_of("video-subtitles", cx));
 
         let mut artwork = vec![
             self.toggle(
@@ -180,7 +191,7 @@ impl SettingsPage {
                 |s, on| s.downloads.motion_artwork = on,
                 cx,
             )
-            .description(NOT_USED_YET)
+            .description("Save the album’s animated cover as a separate MP4 when available.")
             .into_any_element(),
             self.toggle(
                 "lyrics",
@@ -191,20 +202,35 @@ impl SettingsPage {
             )
             .into_any_element(),
             self.toggle(
+                "lrc-sidecar",
+                "Save synced lyrics as a separate file",
+                d.save_lrc_sidecar,
+                |s, on| s.downloads.save_lrc_sidecar = on,
+                cx,
+            )
+            .into_any_element(),
+            self.toggle(
                 "timed-lyrics",
-                "Timed lyrics",
+                "Include timestamps in embedded lyrics",
                 d.timed_lyrics,
                 |s, on| s.downloads.timed_lyrics = on,
                 cx,
             )
-            .description(NOT_USED_YET)
+            .description("Lyrics files and video subtitles keep their own timing.")
             .into_any_element(),
         ];
+        if d.embed_lyrics || d.save_lrc_sidecar {
+            artwork.push(row("Lyrics format", None, self.c.lyrics_format.select.clone(), cx));
+            artwork.push(row("Lyrics timing", None, self.c.lyrics_kind.select.clone(), cx));
+        }
         for key in [
             "embed-art",
             "dl-artwork",
             "motion-art",
             "lyrics",
+            "lrc-sidecar",
+            "lyrics-format",
+            "lyrics-kind",
             "timed-lyrics",
         ] {
             artwork.extend(self.refusal_of(key, cx));
@@ -238,6 +264,13 @@ impl SettingsPage {
             cx,
         ));
         files.extend(self.refusal_of("track-template", cx));
+        files.push(row(
+            "If a file already exists",
+            None,
+            self.c.dl_overwrite.select.clone(),
+            cx,
+        ));
+        files.extend(self.refusal_of("download-overwrite", cx));
         for kind in [MarkerKind::Explicit, MarkerKind::Clean, MarkerKind::Master] {
             files.extend(self.marker(kind, cx));
         }
@@ -279,6 +312,19 @@ impl SettingsPage {
             ),
             ui::note(ffmpeg_status, cx),
         ];
+        if d.ffmpeg_enabled {
+            ffmpeg.push(
+                self.toggle(
+                    "keep-original",
+                    "Keep original ALAC",
+                    d.keep_original,
+                    |s, on| s.downloads.keep_original = on,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        ffmpeg.extend(self.refusal_of("keep-original", cx));
         ffmpeg.extend(self.refusal_of("ffmpeg", cx));
         ffmpeg.extend(self.refusal_of("ffmpeg-path", cx));
 

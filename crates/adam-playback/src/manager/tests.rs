@@ -77,6 +77,7 @@ fn stream(kind: StreamKind, bytes: &'static [u8]) -> Stream {
         codec: Codec::Aac,
         duration_ms: 0,
         codec_string: None,
+        audio_format: None,
     }
 }
 
@@ -282,6 +283,20 @@ async fn open_song_fills_the_descriptor() {
     assert_eq!(s.streams.video, None);
     assert_eq!(s.expires_in, 14_400);
     assert_eq!(s.id.len(), 16);
+}
+
+#[tokio::test]
+async fn opened_audio_format_takes_precedence_over_catalog_values() {
+    let mut media = song();
+    let track = &mut media.tracks[0];
+    let mut opened = stream(StreamKind::Audio, b"AUDIO");
+    opened.codec = Codec::Alac;
+    opened.audio_format = Some(AudioFormat { sample_rate: 44_100, bit_depth: 16, channels: 1 });
+    track.open = Arc::new(Ready(opened));
+    let m = manager(Fake::with(media));
+
+    let session = open(&m, "1").await;
+    assert_eq!((session.sample_rate, session.bit_depth, session.channel_count), (44_100, 16, 1));
 }
 
 #[tokio::test]

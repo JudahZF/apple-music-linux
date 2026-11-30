@@ -647,6 +647,48 @@ async fn an_end_short_of_the_length_without_eof_reloads_at_the_position_twice_th
 }
 
 #[tokio::test(start_paused = true)]
+async fn truncated_lossless_playback_resumes_without_reloading_the_broken_source() {
+    let h = harness().await;
+    h.send(Command::Capabilities(Capabilities { lossless_ready: true, signed_in: true })).await;
+    h.send(play_now(songs(&["1", "2"]), 0)).await;
+    let first = h.until_playing("1").await;
+    h.decks[0].set_position(100_000);
+    wait(1.0).await;
+    let audible_position = h.state().position_ms;
+    assert!(audible_position >= 100_000);
+    // libvlc can report an older sample's timestamp as the last buffered fragment drains.
+    h.decks[0].set_position(86_000);
+    wait(0.2).await;
+    h.decks[0].end(DeckEvent::Ended { source_eof: false });
+    wait(0.6).await;
+    h.until_playing("1").await;
+    let state = h.state();
+    let current_opens: Vec<_> = h.opener.opens().into_iter()
+        .filter(|open| open.starts_with("open 1 ")).collect();
+    assert_eq!(current_opens, ["open 1 lossless", "open 1 aac"]);
+    assert_eq!(state.generation, first.generation);
+    assert_eq!(state.queue.current_index, Some(0));
+    assert!(state.position_ms >= audible_position);
+    assert!(state.quality.unwrap().fell_back);
+}
+
+#[tokio::test(start_paused = true)]
+async fn duplicate_end_events_share_one_retry_and_a_new_seek_wins() {
+    let h = harness().await;
+    h.send(play_now(songs(&["1"]), 0)).await;
+    h.until_playing("1").await;
+    let load = h.decks[0].current_load().unwrap();
+    h.decks[0].set_position(100_000);
+    h.decks[0].end(DeckEvent::Ended { source_eof: false });
+    wait(0.1).await;
+    h.decks[0].send_raw(load, DeckEvent::Error);
+    h.send(Command::Seek(Seek { position_ms: 110_000, expect_generation: None })).await;
+    wait(0.6).await;
+    h.until_playing("1").await;
+    assert_eq!(h.deck_log(), ["A load s1@0 paused=false vol=100", "A load s1@110000 paused=false vol=100"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clean_data_end_short_of_the_length_advances() {
     let h = harness().await;
     h.send(play_now(songs(&["1", "2"]), 0)).await;

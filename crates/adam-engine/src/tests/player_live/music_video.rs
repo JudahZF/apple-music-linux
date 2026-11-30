@@ -105,6 +105,7 @@ impl Provider for Videos {
                 codec,
                 duration_ms: 0,
                 codec_string: None,
+                audio_format: None,
             })),
         };
         Ok(Session {

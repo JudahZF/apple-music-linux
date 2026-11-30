@@ -10,10 +10,10 @@ use std::time::Duration;
 use adam_app::account::lossless::{CodeWait, Sheet, SheetOutcome, SheetView, normalize_code};
 use adam_app::account::{Account, SignInProgram, WebAccount, WebSignInError};
 use adam_app::engine::events::{self, EngineEvent};
-use adam_app::engine::types::DrmStatus;
+use adam_app::engine::types::{DrmStatus, ExportKind, ExportRequest};
 use adam_app::engine::{ClientError, Connection, Engine, EngineClient, EngineIdentity};
 use adam_app::integrations::{self, Inputs, Integrations, Intent, Routed, Scrobblers};
-use adam_app::settings::{Key, SettingsError, SettingsStore, ShortcutAction};
+use adam_app::settings::{DownloadOverwrite, Key, SettingsError, SettingsStore, ShortcutAction};
 use adam_desktop::engine::{EngineError, EngineLauncher, SupervisorTiming};
 use adam_desktop::prefs::PrefsFile;
 use adam_desktop::store::{Store, StoreCipher};
@@ -464,8 +464,11 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
         dir.path().join("electron-prefs.json"),
         json!({
             "streaming-quality": "hi-res-lossless", "lossless-enabled": false,
-            "crossfade-sec": 4, "xf-station": false, "dl-artwork-size": "3000", "dl-mv-quality": "720p",
-            "retry-timeout": "60", "persistLimitMB": 800, "hideRadio": true, "artTheme": false,
+            "crossfade-sec": 4, "xf-station": false, "artwork-size": "3000", "dl-mv-quality": "720p",
+            "embed-artwork": false, "embed-lyrics": false, "download-overwrite": "rename",
+            "save-lrc-sidecar": true, "lyrics-format": "srt", "lyrics-type": "syllable-lyrics",
+            "dl-timed-lyrics": false, "dl-motion-art": true,
+            "convert-to-flac": true, "keep-original": true, "retry-timeout": "60", "persistLimitMB": 800, "hideRadio": true, "artTheme": false,
             "explicit-enabled": false, "adm-enabled": true, "adm-marker": "{M}",
             "zoomFactor": 1.25, "themeMode": "accent", "somethingElse": {"kept": 1},
         })
@@ -490,7 +493,34 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     assert!(!p.crossfade.stations && p.crossfade.keep_albums_gapless);
     assert!(p.sound_check && !p.resume_on_launch && p.report_plays);
     assert_eq!(p.mv_max_height, 1080, "the default when none was chosen");
+    let playlist = adam_ampapi::api::ResourceRef::new(adam_ampapi::api::ResourceType::Playlists, "pl.1");
+    let request_playlist = |settings: &_| {
+        adam_app::downloads::request(
+            adam_app::downloads::DownloadTarget::Item(&playlist), settings, false,
+        )
+        .unwrap()
+    };
+    let playlist_export = request_playlist(&s);
+    assert_eq!(playlist_export.options.use_song_info_for_playlist, Some(false));
+    assert_eq!(playlist_export.filename_template, "{album}/{track_number:02d} - {title}");
+    let mut keep_album = s.clone();
+    keep_album.library.use_song_info_for_playlist = true;
+    let album_export = request_playlist(&keep_album);
+    assert_eq!(album_export.options.use_song_info_for_playlist, Some(true));
+    assert!(album_export.filename_template.starts_with("{album_artist}/"));
     let d = &s.downloads;
+    let export = serde_json::to_value(ExportRequest::new("42", ExportKind::Song, d, false)).unwrap();
+    assert_eq!(export["options"]["saveLrcSidecar"], true);
+    assert_eq!(export["options"]["timedLyrics"], false);
+    assert_eq!(export["options"]["motionArtwork"], true);
+    assert_eq!(export["options"]["overwritePolicy"], "rename");
+    assert_eq!(export["options"]["embedArtwork"], false);
+    assert_eq!(export["options"]["embedLyrics"], false);
+    assert_eq!(export["options"]["videoSubtitles"], false);
+    assert_eq!(export["options"]["lrcFormat"], "srt");
+    assert_eq!(export["options"]["lrcType"], "syllable-lyrics");
+    assert_eq!(export["options"]["convertToFlac"], true);
+    assert_eq!(export["options"]["keepOriginal"], true);
     assert_eq!((d.artwork_size.pixels(), d.mv_quality.max_height(), d.retry_after_secs), (3000, 720, 60));
     assert_eq!((d.explicit_marker.choice(), d.clean_marker.choice(), d.master_marker.choice()), ("", "", "{M}"));
     assert_eq!(d.track_template, "{track_number:02d} - {title}");
@@ -507,6 +537,11 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
             s.playback.lossless_enabled = true;
             s.integrations.discord = false;
             s.playback.mv_max_height = 720;
+            s.downloads.save_lrc_sidecar = false;
+            s.downloads.ffmpeg_enabled = false;
+            s.downloads.keep_original = false;
+            s.downloads.video_subtitles = true;
+            s.downloads.overwrite = DownloadOverwrite::Skip;
         })
         .unwrap();
     assert!(watcher.has_changed().unwrap());
@@ -514,6 +549,11 @@ async fn settings_read_the_web_shells_keys_and_write_them_back_under_the_same_na
     let file: Value = serde_json::from_slice(&std::fs::read(dir.path().join("electron-prefs.json")).unwrap()).unwrap();
     assert_eq!(file["lossless-enabled"], true);
     assert_eq!(file["adam-mv-quality"], 720);
+    assert_eq!(file["save-lrc-sidecar"], false);
+    assert_eq!(file["dl-ffmpeg-enabled"], false);
+    assert_eq!(file["keep-original"], false);
+    assert_eq!(file["dl-video-subtitles"], true);
+    assert_eq!(file["download-overwrite"], "skip");
     assert_eq!(file["somethingElse"], json!({"kept": 1}), "unknown keys survive");
     assert_eq!(file["themeMode"], "accent");
     assert!(file.get("dl-quality").is_none(), "unchanged settings are not written");

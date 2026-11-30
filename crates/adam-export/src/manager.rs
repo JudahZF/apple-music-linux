@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use adam_ampapi::lyrics::{LyricsFormat, LyricsRequest, ttml_to_lrc, ttml_to_srt, ttml_to_vtt};
+use adam_ampapi::lyrics::{LyricsFormat, LyricsRequest, ttml_to_plain, ttml_to_srt};
 use adam_core::media::OpenRequest;
 use adam_core::pipeline::{Sink, StreamContext, StreamKind};
 use adam_core::pq::Queue;
@@ -29,13 +29,13 @@ use crate::cache::{AudioCache, audio_qualifier};
 use crate::ffmpeg::{self, with_suffix};
 use crate::fs::{self, Confinement, MAX_RENAME_ATTEMPTS, OutputDirError};
 use crate::job::{
-    ExportCapabilities, ExportEvent, ExportJob, ExportRequest, Phase, Source, lyrics_ext, now,
+    ExportCapabilities, ExportEvent, ExportJob, ExportRequest, Phase, PlaylistTrack, Source, lyrics_ext, now,
 };
 use crate::tagger::{self, DEFAULT_ARTWORK_SIZE, TrackMeta};
 use crate::template::{self, TemplateVars};
 use crate::throttle::BwController;
 use crate::tool::{self, ToolError, ToolTrustError};
-use crate::{EventSink, MoreRoots, path};
+use crate::{EventSink, MoreRoots, motion_artwork};
 
 /// How long [`Manager::stop`] waits for running exports. Cancelled jobs stop their tools
 /// (SIGTERM, then a kill after the tool grace period), so this stays under the shell's kill
@@ -361,6 +361,8 @@ struct Resolved {
     record_label: String,
     upc: String,
     has_lyrics: bool,
+    lyrics_song_id: String,
+    album_id: String,
     mastered: bool,
 }
 
@@ -648,7 +650,7 @@ impl Inner {
         if req.capabilities.playlist {
             return self.expand_playlist(item, sf, lang).await;
         }
-        let ra = if req.capabilities.video {
+        let mut ra = if req.capabilities.video {
             self.resolve_video(item, sf, lang).await?
         } else {
             match self.resolve_song(item, sf, lang).await? {
@@ -656,6 +658,14 @@ impl Inner {
                 None => return Ok(()), // an album, expanded into its tracks
             }
         };
+
+        if let Some(track) = &req.playlist_track {
+            ra.album.clone_from(&track.name);
+            ra.track_number = track.number;
+            ra.track_total = track.total;
+            ra.disc_number = 1;
+            ra.upc.clear();
+        }
 
         let (codec, ext) = codec_ext(req.capabilities, req.options.convert_to_flac);
         self.update(id, |j| {
@@ -682,6 +692,9 @@ impl Inner {
             content_rating: ra.content_rating.clone(),
             artwork_url: ra.artwork_url.clone(),
             has_lyrics: ra.has_lyrics,
+            lyrics: String::new(),
+            lyrics_song_id: ra.lyrics_song_id,
+            album_id: ra.album_id,
         };
 
         // {tag}: the content-rating marker, then the Apple Digital Master marker.
@@ -714,17 +727,15 @@ impl Inner {
             url_artist: &url_artist,
         };
         let rel = template::render(&req.filename_template, &vars);
-        let out = template::contain(&req.output_dir, &rel).ok_or(JobError::Escapes)?;
+        let final_path = template::contain(&req.output_dir, &rel).ok_or(JobError::Escapes)?;
 
-        // Early overwrite decision; the final move enforces the policy atomically.
         let policy = opts.overwrite_policy;
-        let checked = out.clone();
-        let Some(final_path) = blocking(move || Ok(fs::overwrite_path(&checked, policy))).await?
-        else {
-            self.set_output(id, &out);
+        let checked = final_path.clone();
+        if blocking(move || Ok(fs::skip_existing(&checked, policy))).await? {
+            self.set_output(id, &final_path);
             self.advance(id, Phase::Done, 100);
             return Ok(());
-        };
+        }
 
         self.advance(id, Phase::Downloading, 0);
         let tmp = self
@@ -777,7 +788,9 @@ impl Inner {
             duration_ms: a.duration_in_millis,
             track_number: a.track_number,
             disc_number: a.disc_number,
-            has_lyrics: req.options.embed_lyrics || req.options.save_lrc_sidecar,
+            has_lyrics: req.options.embed_video_subtitles()
+                || req.options.save_lrc_sidecar,
+            lyrics_song_id: mv.lyrics_song_id().unwrap_or_default().to_owned(),
             ..Resolved::default()
         };
         if let Some(album) = mv.relationships.albums.data.first() {
@@ -834,6 +847,7 @@ impl Inner {
             ..Resolved::default()
         };
         if let Some(album) = song.relationships.albums.data.first() {
+            ra.album_id.clone_from(&album.id);
             let al = &album.attributes;
             ra.track_total = al.track_count;
             ra.copyright.clone_from(&al.copyright);
@@ -864,7 +878,7 @@ impl Inner {
                 "music-videos" => true,
                 _ => continue,
             };
-            self.enqueue_track(req, &track.id, video);
+            self.enqueue_track(req, &track.id, video, None);
         }
         self.remove(&item.id);
         true
@@ -883,9 +897,19 @@ impl Inner {
                     id: id(),
                     cause: Cause::of(e),
                 })?;
-            for track in &tracks {
+            let name = if req.options.use_song_info_for_playlist == Some(false) {
+                self.catalog.library_playlist_name(cancel, &req.asset_id, lang, &req.token, &req.mut_token)
+                    .await
+                    .unwrap_or_else(|_| req.hint_title.clone())
+            } else {
+                String::new()
+            };
+            for (index, track) in tracks.iter().enumerate() {
                 if let Some(catalog_id) = track.attributes.play_params.stream_catalog_id() {
-                    self.enqueue_track(req, catalog_id, track.r#type == "library-music-videos");
+                    self.enqueue_track(
+                        req, catalog_id, track.r#type == "library-music-videos",
+                        playlist_track(req, &name, index, tracks.len()),
+                    );
                 }
             }
         } else {
@@ -897,22 +921,25 @@ impl Inner {
                     id: id(),
                     cause: Cause::of(e),
                 })?;
-            let tracks = resp
+            let playlist = resp
                 .data
                 .first()
-                .map(|p| &p.relationships.tracks.data[..])
-                .filter(|t| !t.is_empty())
+                .filter(|p| !p.relationships.tracks.data.is_empty())
                 .ok_or_else(|| JobError::Playlist {
                     id: id(),
                     cause: Cause::default(),
                 })?;
-            for track in tracks {
+            let tracks = &playlist.relationships.tracks.data;
+            for (index, track) in tracks.iter().enumerate() {
                 let video = match track.r#type.as_str() {
                     "songs" => false,
                     "music-videos" => true,
                     _ => continue,
                 };
-                self.enqueue_track(req, &track.id, video);
+                self.enqueue_track(
+                    req, &track.id, video,
+                    playlist_track(req, &playlist.attributes.name, index, tracks.len()),
+                );
             }
         }
         self.remove(&item.id);
@@ -921,12 +948,16 @@ impl Inner {
 
     /// Queues one track of an expanded collection with the collection's request (credentials
     /// and priority included).
-    fn enqueue_track(&self, collection: &ExportRequest, asset_id: &str, video: bool) {
+    fn enqueue_track(
+        &self, collection: &ExportRequest, asset_id: &str, video: bool,
+        playlist_track: Option<PlaylistTrack>,
+    ) {
         let mut req = collection.clone();
         asset_id.clone_into(&mut req.asset_id);
         req.capabilities.playlist = false;
         req.capabilities.library_playlist = false;
         req.capabilities.video |= video;
+        req.playlist_track = playlist_track;
         if let Err(e) = self.enqueue(req) {
             warn!(asset_id, "export: could not queue a collection track: {e}");
         }
@@ -1145,7 +1176,7 @@ impl Inner {
     async fn post_process(
         &self,
         item: &WorkItem,
-        meta: TrackMeta,
+        mut meta: TrackMeta,
         tmp: PathBuf,
         final_path: String,
     ) -> Result<(), JobError> {
@@ -1157,20 +1188,38 @@ impl Inner {
         self.advance(id, Phase::Tagging, 80);
 
         let mut lyrics = String::new();
-        if (opts.embed_lyrics || opts.save_lrc_sidecar) && meta.has_lyrics {
+        let embed = if req.capabilities.video {
+            opts.embed_video_subtitles()
+        } else {
+            opts.embed_lyrics
+        };
+        if (embed || opts.save_lrc_sidecar) && meta.has_lyrics {
             lyrics = if req.capabilities.video {
-                self.music_video_lyrics(item, sf, lang, &tmp).await
+                self.music_video_lyrics(item, sf, lang, &tmp, &meta.lyrics_song_id).await
             } else {
                 let lr = LyricsRequest {
                     storefront: sf,
                     song_id: &req.asset_id,
                     kind: &opts.lrc_type,
                     language: lang,
-                    format: opts.lrc_format,
+                    format: LyricsFormat::Ttml,
                     token: &req.token,
                     media_user_token: &req.mut_token,
                 };
-                self.catalog.lyrics(cancel, &lr).await.unwrap_or_default()
+                let ttml = self.catalog.lyrics(cancel, &lr).await.unwrap_or_default();
+                if ttml.is_empty() {
+                    String::new()
+                } else {
+                    let formatted = opts.lrc_format.render(&ttml).unwrap_or_default();
+                    if embed {
+                        if opts.timed_lyrics && !formatted.is_empty() {
+                            meta.lyrics.clone_from(&formatted);
+                        } else {
+                            meta.lyrics = ttml_to_plain(&ttml).unwrap_or_default();
+                        }
+                    }
+                    formatted
+                }
             };
         }
 
@@ -1183,20 +1232,15 @@ impl Inner {
             } else {
                 None
             };
-            let (path, meta, lyrics) = (tmp.clone(), meta.clone(), lyrics.clone());
-            let tagged = tokio::task::spawn_blocking(move || tagger::tag_file(&path, &meta, artwork, &lyrics)).await;
+            let (path, meta) = (tmp.clone(), meta.clone());
+            let tagged = tokio::task::spawn_blocking(move || {
+                tagger::tag_file(&path, &meta, artwork, &meta.lyrics)
+            })
+            .await;
             match tagged {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!(asset = %req.asset_id, "export: tag warning: {e}"),
                 Err(e) => warn!(asset = %req.asset_id, "export: tagger failed: {e}"),
-            }
-        }
-
-        if opts.save_lrc_sidecar && !lyrics.is_empty() {
-            let base = &final_path[..final_path.len() - path::ext(&final_path).len()];
-            let sidecar = format!("{base}.{}", lyrics_ext(opts.lrc_format));
-            if let Err(e) = tokio::fs::write(&sidecar, &lyrics).await {
-                warn!(asset = %req.asset_id, "export: lyrics sidecar: {e}");
             }
         }
 
@@ -1218,28 +1262,81 @@ impl Inner {
         // file since, so the policy is enforced atomically here.
         let policy = opts.overwrite_policy;
         let mut output = String::new();
+        let mut output_written = false;
         for (i, (tmp, dest)) in moves.into_iter().enumerate() {
             let target = dest.clone();
-            let moved = blocking(move || fs::move_no_clobber(&tmp, &target, policy, MAX_RENAME_ATTEMPTS))
+            let (moved, written) = blocking(move || fs::move_no_clobber(&tmp, &target, policy, MAX_RENAME_ATTEMPTS))
                 .await
                 .map_err(|source| JobError::Move { dest, source })?;
             if i == 0 {
                 output = moved;
+                output_written = written;
             }
+        }
+        if opts.save_lrc_sidecar && output_written && !lyrics.is_empty() {
+            let sidecar = Path::new(&output).with_extension(lyrics_ext(opts.lrc_format));
+            let replace = policy == fs::OverwritePolicy::Overwrite;
+            if let Err(e) = blocking(move || fs::write_sidecar(&sidecar, &lyrics, replace)).await {
+                warn!(asset = %req.asset_id, "export: lyrics sidecar: {e}");
+            }
+        }
+        if opts.motion_artwork && output_written && !meta.album_id.is_empty() {
+            self.save_motion_artwork(item, sf, &meta.album_id, Path::new(&output)).await;
         }
         self.set_output(id, &output);
         self.advance(id, Phase::Done, 100);
         Ok(())
     }
 
-    /// Fetches a music video's TTML lyrics, embeds them as a subtitle track when possible, and
+    async fn save_motion_artwork(&self, item: &WorkItem, sf: &str, album_id: &str, output: &Path) {
+        let (req, cancel) = (&item.req, &item.cancel);
+        let policy = if req.options.overwrite_policy == fs::OverwritePolicy::Overwrite {
+            fs::OverwritePolicy::Overwrite
+        } else {
+            fs::OverwritePolicy::Skip
+        };
+        let sidecar = output.with_extension("motion.mp4");
+        let final_path = sidecar.to_string_lossy().into_owned();
+        if cancel.is_cancelled() || fs::skip_existing(&final_path, policy) {
+            return;
+        }
+        let Ok(Some(url)) = self.catalog.album_motion_artwork(cancel, sf, album_id, &req.token).await else {
+            return;
+        };
+        let Some(cover) = motion_artwork::cover(cancel, &url).await else {
+            warn!(asset = %req.asset_id, "export: motion cover unavailable");
+            return;
+        };
+        let Some(dir) = output.parent() else { return };
+        let source = dir.join(format!(".{}.am-motion.input", item.id));
+        let temp = dir.join(format!(".{}.am-motion.mp4", item.id));
+        let result = async {
+            tokio::fs::write(&source, cover).await?;
+            ffmpeg::motion_cover(cancel, &req.options.ffmpeg_path, &source, &temp)
+                .await.map_err(io::Error::other)?;
+            if !cancel.is_cancelled() {
+                let temp = temp.clone();
+                blocking(move || fs::move_no_clobber(&temp, &final_path, policy, MAX_RENAME_ATTEMPTS)).await?;
+            }
+            Ok::<(), io::Error>(())
+        }.await;
+        let _ = tokio::fs::remove_file(source).await;
+        let _ = tokio::fs::remove_file(temp).await;
+        if let Err(error) = result {
+            warn!(asset = %req.asset_id, "export: motion cover could not be saved: {error}");
+        }
+    }
+
+    /// Fetches a music video's TTML lyrics, embeds them as subtitles if requested and possible, and
     /// returns them in the requested format (empty when there are none).
-    async fn music_video_lyrics(&self, item: &WorkItem, sf: &str, lang: &str, tmp: &Path) -> String {
+    async fn music_video_lyrics(
+        &self, item: &WorkItem, sf: &str, lang: &str, tmp: &Path, song_id: &str,
+    ) -> String {
         let (req, cancel) = (&item.req, &item.cancel);
         let opts = &req.options;
         let lr = LyricsRequest {
             storefront: sf,
-            song_id: &req.asset_id,
+            song_id: or(song_id, &req.asset_id),
             kind: &opts.lrc_type,
             language: lang,
             format: LyricsFormat::Ttml,
@@ -1251,7 +1348,7 @@ impl Inner {
             _ => return String::new(),
         };
         let srt = ttml_to_srt(&ttml).unwrap_or_default();
-        if !srt.is_empty() {
+        if opts.embed_video_subtitles() && !srt.is_empty() {
             let srt_path = with_suffix(tmp, ".srt");
             if tokio::fs::write(&srt_path, &srt).await.is_ok() {
                 if let Err(e) = ffmpeg::add_subtitle_track(cancel, &opts.ffmpeg_path, tmp, &srt_path).await {
@@ -1260,11 +1357,10 @@ impl Inner {
                 let _ = tokio::fs::remove_file(&srt_path).await;
             }
         }
-        match opts.lrc_format {
-            LyricsFormat::Ttml => ttml,
-            LyricsFormat::Srt => srt,
-            LyricsFormat::Vtt => ttml_to_vtt(&ttml).unwrap_or_default(),
-            LyricsFormat::Lrc => ttml_to_lrc(&ttml).unwrap_or_default(),
+        if opts.lrc_format == LyricsFormat::Srt {
+            srt
+        } else {
+            opts.lrc_format.render(&ttml).unwrap_or_default()
         }
     }
 
@@ -1350,6 +1446,19 @@ impl Inner {
             }
         }
     }
+}
+
+fn playlist_track(
+    request: &ExportRequest, name: &str, index: usize, total: usize,
+) -> Option<PlaylistTrack> {
+    if request.options.use_song_info_for_playlist != Some(false) || name.trim().is_empty() {
+        return None;
+    }
+    Some(PlaylistTrack {
+        name: name.to_owned(),
+        number: u32::try_from(index + 1).ok()?,
+        total: u32::try_from(total).ok()?,
+    })
 }
 
 /// Closes a file after any write still in flight has finished, so it can be removed at once

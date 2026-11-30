@@ -158,15 +158,13 @@ async fn seek_frag_key_switches_only_after_the_start() {
     assert_eq!(&buf[..5], &[0, 0, 0, 0, 10]);
 }
 
-/// Like upstream, only the keys of segments 0 and 1 are used; later tags are ignored.
 #[test]
-fn upstream_keys_keep_segments_zero_and_one() {
+fn first_audio_key_skips_prefetch_and_looks_past_the_second_segment() {
     let m = media(&[PREFETCH_KEY, "skd://real", "", "skd://later"], &[]);
-    assert_eq!(upstream_keys(&m), keys(&[PREFETCH_KEY, "skd://real"]));
     assert_eq!(first_audio_key_uri(&m), Some("skd://real"));
     assert_eq!(
         first_audio_key_uri(&media(&[PREFETCH_KEY, "", "skd://later"], &[])),
-        None
+        Some("skd://later")
     );
     assert!(is_sentinel_key(&PREFETCH_KEY.to_uppercase()));
 }

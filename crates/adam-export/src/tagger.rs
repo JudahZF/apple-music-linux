@@ -40,6 +40,10 @@ pub(crate) struct TrackMeta {
     /// Apple CDN template URL with `{w}` and `{h}`.
     pub artwork_url: String,
     pub has_lyrics: bool,
+    /// Lyrics selected for embedding, also used when converting to FLAC.
+    pub lyrics: String,
+    pub lyrics_song_id: String,
+    pub album_id: String,
 }
 
 /// Why tagging failed. Tagging failures are logged, never fatal to an export.
@@ -397,7 +401,8 @@ pub(crate) async fn artwork_to_temp(
     let art = download_artwork(http, cancel, &meta.artwork_url, size)
         .await
         .ok()?;
-    let p = crate::ffmpeg::with_suffix(beside, ".art.jpg");
+    let suffix = if art.png { ".art.png" } else { ".art.jpg" };
+    let p = crate::ffmpeg::with_suffix(beside, suffix);
     tokio::fs::write(&p, &art.data).await.ok()?;
     Some(p)
 }

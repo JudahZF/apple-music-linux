@@ -13,5 +13,5 @@ pub mod alac;
 mod cbcs;
 mod dial;
 
-pub use cbcs::{CbcsSource, Error, PREFETCH_KEY, first_audio_key_uri, warm_cbcs_key};
+pub use cbcs::{CbcsSource, Error, PREFETCH_KEY, first_audio_key_uri, probe_alac_format, warm_cbcs_key};
 pub use dial::{CbcsDialer, DrmIo, DrmStream, TcpDialer};

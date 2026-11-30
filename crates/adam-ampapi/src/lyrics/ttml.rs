@@ -62,6 +62,16 @@ fn transliteration_node<'a>(meta: Option<&'a Element>, key: &str) -> Option<&'a 
         .text_for(key)
 }
 
+/// Converts TTML lyric paragraphs to plain text without timestamps or metadata.
+pub fn ttml_to_plain(ttml: &str) -> Result<String, TtmlError> {
+    let doc = dom::parse(ttml)?;
+    let (_, body) = ttml_root(&doc)?;
+    Ok(body.find_all("p")
+        .map(|line| line_text(line).trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>().join("\n"))
+}
+
 /// Converts Apple Music TTML to LRC. Word-timed TTML becomes enhanced (syllable) LRC,
 /// untimed TTML becomes plain lines.
 pub fn ttml_to_lrc(ttml: &str) -> Result<String, TtmlError> {
@@ -389,6 +399,15 @@ fn contains_cjk(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_lyrics_keep_words_and_ignore_timing_and_metadata() {
+        let ttml = r#"<tt><head><metadata><p>Not lyrics</p></metadata></head><body>
+            <div><p begin="1s"><span begin="1s">One</span> <span begin="2s">two</span></p>
+            <p text="Three" begin="3s"><span>Other representation</span></p></div>
+            </body></tt>"#;
+        assert_eq!(ttml_to_plain(ttml).unwrap(), "One two\nThree");
+    }
 
     #[test]
     fn converters_reject_malformed_ttml() {

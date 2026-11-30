@@ -140,7 +140,7 @@ pub struct OpenRequest {
 
     // Quality and capability hints: the provider picks the best match it supports.
     pub lossless: bool,
-    /// With `lossless`: allow hi-res ALAC. Otherwise lossless is capped at 44.1 kHz / 16-bit.
+    /// With `lossless`: allow tracks that the provider advertises as hi-res only.
     pub hi_res: bool,
     pub atmos: bool,
     /// Ask for the music video when there is one.

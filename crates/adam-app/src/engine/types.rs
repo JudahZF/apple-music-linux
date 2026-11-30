@@ -244,6 +244,8 @@ pub enum LyricsFormat {
 }
 
 impl LyricsFormat {
+    pub const ALL: [Self; 4] = [Self::Lrc, Self::Ttml, Self::Srt, Self::Vtt];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lrc => "lrc",
@@ -263,6 +265,8 @@ pub enum LyricsKind {
 }
 
 impl LyricsKind {
+    pub const ALL: [Self; 2] = [Self::Lines, Self::Syllables];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lines => "lyrics",
@@ -324,6 +328,11 @@ pub struct ExportOptions {
     pub embed_artwork: bool,
     pub artwork_size: u32,
     pub embed_lyrics: bool,
+    pub timed_lyrics: bool,
+    pub motion_artwork: bool,
+    pub video_subtitles: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_song_info_for_playlist: Option<bool>,
     pub lrc_format: &'static str,
     pub lrc_type: &'static str,
     pub save_lrc_sidecar: bool,
@@ -359,13 +368,17 @@ impl ExportRequest {
                 embed_artwork: d.embed_artwork,
                 artwork_size: d.artwork_size.pixels(),
                 embed_lyrics: d.embed_lyrics,
-                lrc_format: LyricsFormat::Lrc.as_str(),
-                lrc_type: LyricsKind::Lines.as_str(),
-                save_lrc_sidecar: false,
-                overwrite_policy: "skip",
+                timed_lyrics: d.timed_lyrics,
+                motion_artwork: d.motion_artwork,
+                video_subtitles: d.video_subtitles,
+                use_song_info_for_playlist: None,
+                lrc_format: d.lyrics_format.as_str(),
+                lrc_type: d.lyrics_kind.as_str(),
+                save_lrc_sidecar: d.save_lrc_sidecar,
+                overwrite_policy: d.overwrite.as_str(),
                 convert_to_flac: d.ffmpeg_enabled,
                 ffmpeg_path: d.ffmpeg_path.clone(),
-                keep_original: false,
+                keep_original: d.keep_original,
                 explicit_choice: d.explicit_marker.choice().to_owned(),
                 clean_choice: d.clean_marker.choice().to_owned(),
                 master_choice: d.master_marker.choice().to_owned(),

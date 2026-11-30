@@ -70,8 +70,6 @@ enum AudioPlan {
         codec: Codec,
         /// The CODECS value of the variant to pick.
         hls_codec: &'static str,
-        sample_rate: u32,
-        bit_depth: u32,
     },
 }
 
@@ -82,49 +80,16 @@ impl AudioPlan {
             Self::Cbcs {
                 codec: Codec::Atmos,
                 hls_codec: "ec-3",
-                sample_rate: 0,
-                bit_depth: 0,
             }
-        } else if req.lossless && req.hi_res && has("hi-res-lossless") {
-            let (sample_rate, bit_depth) = alac_quality(traits);
+        } else if req.lossless && (has("lossless") || req.hi_res && has("hi-res-lossless")) {
             Self::Cbcs {
                 codec: Codec::Alac,
                 hls_codec: "alac",
-                sample_rate,
-                bit_depth,
-            }
-        } else if req.lossless && has("lossless") {
-            Self::Cbcs {
-                codec: Codec::Alac,
-                hls_codec: "alac",
-                sample_rate: 44_100,
-                bit_depth: 16,
             }
         } else {
             Self::Aac
         }
     }
-}
-
-/// The quality of a hi-res track from a trait ending in `-<rate>-<depth>`; 96 kHz / 24-bit when none says.
-fn alac_quality(traits: &[String]) -> (u32, u32) {
-    // Like Go's Sscanf("%d"): the leading digits, and a part that does not parse leaves the value as it was.
-    let leading = |s: &str| {
-        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-        s[..end].parse::<u32>().ok()
-    };
-    let (mut rate, mut depth) = (0, 0);
-    for t in traits {
-        let parts: Vec<&str> = t.split('-').collect();
-        if let [.., r, d] = parts[..] {
-            rate = leading(r).unwrap_or(rate);
-            depth = leading(d).unwrap_or(depth);
-            if rate > 0 && depth > 0 {
-                return (rate, depth);
-            }
-        }
-    }
-    (96_000, 24)
 }
 
 /// Bit rate (bit/s), channel count and MIME type for a song track. Apple Music defaults, informational only.
@@ -248,7 +213,7 @@ impl AppleMusicProvider {
         }
         let duration_ms = catalog_ms(a.duration_in_millis);
 
-        let (codec, sample_rate, bit_depth, open): (_, _, _, Arc<dyn adam_core::media::OpenTrack>) =
+        let (codec, open): (_, Arc<dyn adam_core::media::OpenTrack>) =
             match AudioPlan::choose(req, &a.audio_traits) {
                 AudioPlan::Aac => {
                     // Standard AAC (256 kbps) is CTR-encrypted in the webplayback API's 28:ctrp256 asset: its
@@ -260,14 +225,9 @@ impl AppleMusicProvider {
                         .and_then(|r| r.asset_url(AssetFlavor::Ctr256))
                         .map_err(|e| e.context("webplayback AAC asset"))?;
                     let opener = self.hls_opener(req, &token, false, StreamKind::Audio, Codec::Aac);
-                    (Codec::Aac, 0, 0, Arc::new(HlsTrack { opener, url }))
+                    (Codec::Aac, Arc::new(HlsTrack { opener, url }))
                 }
-                AudioPlan::Cbcs {
-                    codec,
-                    hls_codec,
-                    sample_rate,
-                    bit_depth,
-                } => {
+                AudioPlan::Cbcs { codec, hls_codec } => {
                     let master = Master::open(&self.http, enhanced_hls, None, cancel)
                         .await
                         .map_err(|e| Error::caused("open master playlist", Cause::Playlist(e)))?;
@@ -293,7 +253,7 @@ impl AppleMusicProvider {
                         codec,
                         duration_ms,
                     };
-                    (codec, sample_rate, bit_depth, Arc::new(track))
+                    (codec, Arc::new(track))
                 }
             };
 
@@ -312,8 +272,8 @@ impl AppleMusicProvider {
                 kind: StreamKind::Audio,
                 codec,
                 codec_string: String::new(),
-                sample_rate,
-                bit_depth,
+                sample_rate: 0,
+                bit_depth: 0,
                 bit_rate,
                 channel_count,
                 codec_mime_type: mime.to_owned(),
@@ -523,16 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn alac_quality_reads_the_trailing_rate_and_depth() {
-        assert_eq!(alac_quality(&traits(&["lossless-audio-192-24"])), (192, 24));
-        assert_eq!(
-            alac_quality(&traits(&["lossless", "atmos"])),
-            (96_000, 24),
-            "no parseable quality"
-        );
-    }
-
-    #[test]
     fn the_plan_follows_the_request_and_the_traits() {
         let all = traits(&["atmos", "lossless", "hi-res-lossless", "lossy-stereo"]);
         let req = |lossless, hi_res, atmos| OpenRequest {
@@ -542,44 +492,39 @@ mod tests {
             ..OpenRequest::default()
         };
         let codec = |plan| match plan {
-            AudioPlan::Aac => (Codec::Aac, 0, 0),
-            AudioPlan::Cbcs {
-                codec,
-                sample_rate,
-                bit_depth,
-                ..
-            } => (codec, sample_rate, bit_depth),
+            AudioPlan::Aac => Codec::Aac,
+            AudioPlan::Cbcs { codec, .. } => codec,
         };
         let cases = [
             (
                 "atmos wins",
                 req(true, true, true),
                 &all,
-                (Codec::Atmos, 0, 0),
+                Codec::Atmos,
             ),
             (
                 "hi-res",
                 req(true, true, false),
                 &all,
-                (Codec::Alac, 96_000, 24),
+                Codec::Alac,
             ),
             (
-                "lossless capped at CD quality",
+                "lossless requested",
                 req(true, false, false),
                 &all,
-                (Codec::Alac, 44_100, 16),
+                Codec::Alac,
             ),
             (
                 "hi-res needs lossless",
                 req(false, true, false),
                 &all,
-                (Codec::Aac, 0, 0),
+                Codec::Aac,
             ),
             (
                 "nothing asked",
                 req(false, false, false),
                 &all,
-                (Codec::Aac, 0, 0),
+                Codec::Aac,
             ),
         ];
         for (name, r, t, want) in cases {

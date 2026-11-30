@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::types::{Artwork, List, MediaRelationships, Page, PlayParams, Preview};
+use crate::types::{Artist, Artwork, List, Page, PlayParams, Preview, RelatedAlbum, Relationship, Resource};
 use crate::{Client, Error};
 
 /// The response of the music-video endpoint.
@@ -17,7 +17,24 @@ pub struct MusicVideo {
     pub r#type: String,
     pub href: String,
     pub attributes: MusicVideoAttributes,
-    pub relationships: MediaRelationships,
+    pub relationships: MusicVideoRelationships,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicVideoRelationships {
+    pub artists: Relationship<Artist>,
+    pub albums: Relationship<RelatedAlbum>,
+    pub songs: Relationship<Resource<serde_json::Value>>,
+}
+
+impl MusicVideo {
+    /// Catalog song linked to the video, where Apple provides one.
+    pub fn lyrics_song_id(&self) -> Option<&str> {
+        self.relationships.songs.data.iter()
+            .find(|song| song.r#type == "songs" && !song.id.is_empty())
+            .map(|song| song.id.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -63,7 +80,7 @@ impl Client {
                 ),
                 &token,
             )
-            .query(&[("include", "albums,artists"), ("l", language)]);
+            .query(&[("include", "albums,artists,songs"), ("l", language)]);
         self.get_json(cancel, request).await
     }
 }
@@ -71,6 +88,16 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_video_uses_its_linked_song_for_lyrics() {
+        let mv: MusicVideoResp = serde_json::from_str(
+            r#"{"data":[{"id":"99","relationships":{"songs":{"data":[{"id":"42","type":"songs"}]}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(mv.data[0].lyrics_song_id(), Some("42"));
+        assert_eq!(MusicVideo::default().lyrics_song_id(), None);
+    }
 
     #[test]
     fn music_video_flags_use_apple_names() {

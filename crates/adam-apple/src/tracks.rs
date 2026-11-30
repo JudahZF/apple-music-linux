@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use adam_core::media::{OpenTrack, reconcile_duration_ms};
 use adam_core::pipeline::{Codec, DecryptStage, PipelineError, Source, Stage, Stream, StreamKind};
-use adam_fairplay::{CbcsDialer, CbcsSource, first_audio_key_uri, warm_cbcs_key};
+use adam_fairplay::{CbcsDialer, CbcsSource, first_audio_key_uri, probe_alac_format, warm_cbcs_key};
 use adam_hls::{Auth, CbcsMedia, Master, Media, Variant, cpc_summary};
 use adam_streams::Streams;
 use adam_streams::license::{HlsSource, MvVideoSource, PassthroughDecryptor};
@@ -122,6 +122,7 @@ impl OpenVariant for HlsOpener {
             codec: self.codec,
             duration_ms,
             codec_string: None,
+            audio_format: None,
         })
     }
 }
@@ -355,6 +356,11 @@ impl CbcsTrack {
         // where the stream really ends.
         let declared = declared_duration_ms(media.segments.iter().map(|s| s.duration));
         let duration_ms = reconcile_duration_ms(self.duration_ms, declared);
+        let audio_format = if self.codec == Codec::Alac {
+            probe_alac_format(&self.http, &media, cancel).await
+        } else {
+            None
+        };
         let source = CbcsSource::new(
             self.asset_id.clone(),
             Arc::clone(&self.dialer),
@@ -369,6 +375,7 @@ impl CbcsTrack {
             codec: self.codec,
             duration_ms: declared,
             codec_string: None,
+            audio_format,
         })
     }
 }
@@ -445,6 +452,7 @@ mod tests {
                 codec: Codec::H264,
                 duration_ms: 0,
                 codec_string: None,
+                audio_format: None,
             })
         }
     }

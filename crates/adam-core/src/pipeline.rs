@@ -327,6 +327,14 @@ impl<D: Decryptor> Stage for DecryptStage<D> {
 
 // ── Stream ───────────────────────────────────────────────────────────────────
 
+/// The audio format declared by the opened stream's codec configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFormat {
+    pub sample_rate: u32,
+    pub bit_depth: u32,
+    pub channels: u32,
+}
+
 /// A complete media stream, ready to [`run`]. Every layer above the pipeline deals only in
 /// streams. Cloning is cheap: the source and stages are shared.
 ///
@@ -345,6 +353,8 @@ pub struct Stream {
     /// track was advertised with (a video that fell back to a lower variant). `None` means the
     /// track's own string applies.
     pub codec_string: Option<String>,
+    /// Verified audio format when readable from the opened stream.
+    pub audio_format: Option<AudioFormat>,
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────
@@ -483,6 +493,7 @@ mod tests {
             codec: Codec::Aac,
             duration_ms: 0,
             codec_string: None,
+            audio_format: None,
         }
     }
 
