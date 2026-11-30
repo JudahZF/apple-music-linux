@@ -134,7 +134,7 @@ impl Provider for Tracks {
     async fn open(&self, _: &CancellationToken, req: &OpenRequest) -> Result<Session, PipelineError> {
         let (codec, paced) = self.0.get(&req.asset_id).cloned().ok_or_else(|| PipelineError::Other("unknown asset".into()))?;
         let stream =
-            Stream { source: Arc::new(paced), stages: Vec::new(), kind: StreamKind::Audio, codec, duration_ms: 0, codec_string: None };
+            Stream { source: Arc::new(paced), stages: Vec::new(), kind: StreamKind::Audio, codec, duration_ms: 0, codec_string: None, audio_format: None };
         Ok(Session {
             kind: SessionKind::Song,
             metadata: Metadata { title: req.asset_id.clone(), ..Metadata::default() },

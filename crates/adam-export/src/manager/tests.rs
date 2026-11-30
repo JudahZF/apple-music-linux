@@ -60,6 +60,7 @@ impl OpenTrack for Opener {
             codec: Codec::Aac,
             duration_ms: 0,
             codec_string: None,
+            audio_format: None,
         })
     }
 }

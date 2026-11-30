@@ -161,6 +161,7 @@ impl Provider for Fake {
             codec: self.codec,
             duration_ms: 0,
             codec_string: None,
+            audio_format: None,
         };
         Ok(Session {
             kind: self.kind,

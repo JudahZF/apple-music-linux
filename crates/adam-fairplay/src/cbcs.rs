@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use adam_core::pipeline::{PipelineError, Seekable, Sink, Source, StreamContext};
+use adam_core::pipeline::{AudioFormat, PipelineError, Seekable, Sink, Source, StreamContext};
 use adam_hls::CbcsMedia;
 use adam_mp4::{Fragment, InitSegment, Mp4Box, Tfdt};
 use async_trait::async_trait;
 use futures::TryStreamExt;
 use reqwest::StatusCode;
-use reqwest::header::ACCEPT_ENCODING;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, BufStream, ReadBuf};
+use reqwest::header::{ACCEPT_ENCODING, RANGE};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufStream, ReadBuf};
 use tokio::time::{Instant, Sleep};
 use tokio_util::io::StreamReader;
 use tokio_util::sync::CancellationToken;
@@ -116,6 +116,27 @@ impl From<Error> for PipelineError {
             e => Self::Other(Box::new(e)),
         }
     }
+}
+
+/// Probes just the MP4 initialization for ALAC format data. An unavailable or malformed
+/// header leaves the format unknown without failing playback.
+pub async fn probe_alac_format(
+    client: &reqwest::Client,
+    media: &CbcsMedia,
+    cancel: &CancellationToken,
+) -> Option<AudioFormat> {
+    const MAX_INIT_BYTES: u64 = 64 * 1024;
+    cancel.run_until_cancelled(async {
+        let response = client.get(&media.file_url)
+            .header(ACCEPT_ENCODING, "identity")
+            .header(RANGE, format!("bytes=0-{}", MAX_INIT_BYTES - 1))
+            .timeout(Duration::from_secs(2))
+            .send().await.ok()?.error_for_status().ok()?;
+        let mut body = StreamReader::new(response.bytes_stream().map_err(io::Error::other))
+            .take(MAX_INIT_BYTES);
+        let (init, _) = alac::read_init_segment(&mut body).await.ok()?;
+        alac::audio_format(&init)
+    }).await.flatten()
 }
 
 // ── Source ───────────────────────────────────────────────────────────────────

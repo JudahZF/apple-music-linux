@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use adam_core::media::{self, OpenRequest, Provider, Track};
 use adam_core::pipeline::{
-    self, DirectInfo, PipelineError, Sink, Source, Stream, StreamContext, StreamKind,
+    self, AudioFormat, DirectInfo, PipelineError, Sink, Source, Stream, StreamContext, StreamKind,
 };
 use futures::FutureExt;
 use tokio::io::AsyncWrite;
@@ -415,10 +415,15 @@ impl Manager {
                     // The first audio track describes the session.
                     if sess.codec.is_none() {
                         sess.codec = Some(track.codec);
-                        sess.sample_rate = track.sample_rate;
-                        sess.bit_depth = track.bit_depth;
+                        let format = stream.audio_format.unwrap_or(AudioFormat {
+                            sample_rate: track.sample_rate,
+                            bit_depth: track.bit_depth,
+                            channels: track.channel_count,
+                        });
+                        sess.sample_rate = format.sample_rate;
+                        sess.bit_depth = format.bit_depth;
                         sess.bit_rate = track.bit_rate;
-                        sess.channel_count = track.channel_count;
+                        sess.channel_count = format.channels;
                         sess.codec_mime_type.clone_from(&track.codec_mime_type);
                         sess.spatial_audio = track.spatial_audio;
                     }
